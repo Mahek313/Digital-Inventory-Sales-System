@@ -1,0 +1,5 @@
+inventory.db
+inventory.exe
+sales.exe
+*.o
+*.obj
