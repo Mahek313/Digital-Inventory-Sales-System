@@ -3,7 +3,8 @@
 #include <string>
 #include <iomanip>
 #include <fstream>
-#include <sstream> // Required for safely parsing text lines
+#include <sstream>
+#include <limits> // Required for numeric_limits
 
 using namespace std;
 
@@ -20,7 +21,43 @@ private:
     vector<SaleItem> salesRecords;
     int nextId = 101;
 
-    // Save all records cleanly to disk
+    // HELPER: Safely get a valid positive integer from the user (Anti-Crash)
+    int getValidInt(const string& prompt) {
+        int value;
+        while (true) {
+            cout << prompt;
+            cin >> value;
+            
+            // Check if user entered non-numbers or negative numbers
+            if (cin.fail() || value <= 0) {
+                cin.clear(); // Clear the error flag
+                cin.ignore(numeric_limits<streamsize>::max(), '\n'); // Discard bad input
+                cout << "[Error] Invalid input. Please enter a valid positive number.\n";
+            } else {
+                cin.ignore(numeric_limits<streamsize>::max(), '\n'); // Clear trailing newline
+                return value;
+            }
+        }
+    }
+
+    // HELPER: Safely get a valid positive decimal/price from the user (Anti-Crash)
+    double getValidDouble(const string& prompt) {
+        double value;
+        while (true) {
+            cout << prompt;
+            cin >> value;
+            
+            if (cin.fail() || value < 0) {
+                cin.clear();
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                cout << "[Error] Invalid input. Please enter a valid price amount.\n";
+            } else {
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                return value;
+            }
+        }
+    }
+
     void saveToFile() {
         ofstream outFile("sales_data.txt");
         for (const auto& sale : salesRecords) {
@@ -33,22 +70,19 @@ private:
         outFile.close();
     }
 
-    // Load records safely using stringstream (No more parser glitches!)
     void loadFromFile() {
         ifstream inFile("sales_data.txt");
-        if (!inFile) return; // If file doesn't exist yet, exit quietly
+        if (!inFile) return;
 
         salesRecords.clear();
         string line;
 
-        // Read the file line by line
         while (getline(inFile, line)) {
             if (line.empty()) continue;
 
             stringstream ss(line);
             string idStr, name, qtyStr, priceStr, totalStr;
 
-            // Extract each piece separated by a comma
             getline(ss, idStr, ',');
             getline(ss, name, ',');
             getline(ss, qtyStr, ',');
@@ -56,21 +90,21 @@ private:
             getline(ss, totalStr, ',');
 
             SaleItem sale;
-            sale.saleId = stoi(idStr);         // Convert string to integer
+            sale.saleId = stoi(idStr);
             sale.itemName = name;
-            sale.quantity = stoi(qtyStr);      // Convert string to integer
-            sale.pricePerUnit = stod(priceStr); // Convert string to double (decimal)
-            sale.totalAmount = stod(totalStr); // Convert string to double (decimal)
+            sale.quantity = stoi(qtyStr);
+            sale.pricePerUnit = stod(priceStr);
+            sale.totalAmount = stod(totalStr);
 
             salesRecords.push_back(sale);
-            nextId = sale.saleId + 1; // Keep track of the next unique ID
+            nextId = sale.saleId + 1;
         }
         inFile.close();
     }
 
 public:
     SalesModule() {
-        loadFromFile(); // Automatically load past sales when app starts!
+        loadFromFile();
     }
 
     void recordSale() {
@@ -79,25 +113,22 @@ public:
         
         cout << "\n--- Record New Sale ---\n";
         cout << "Enter Item Name: ";
-        cin.ignore();
         getline(cin, item.itemName);
         
-        cout << "Enter Quantity Sold: ";
-        cin >> item.quantity;
-        
-        cout << "Enter Price Per Unit: ";
-        cin >> item.pricePerUnit;
+        // Use our bulletproof input validators!
+        item.quantity = getValidInt("Enter Quantity Sold: ");
+        item.pricePerUnit = getValidDouble("Enter Price Per Unit ($): ");
         
         item.totalAmount = item.quantity * item.pricePerUnit;
         
         salesRecords.push_back(item);
-        saveToFile(); // Save immediately to disk
+        saveToFile();
         
         cout << "\n[Success] Sale recorded and safely stored! Sale ID: " << item.saleId << "\n";
     }
 
     void viewSalesHistory() {
-        loadFromFile(); // Refresh data from file before viewing
+        loadFromFile();
         
         if (salesRecords.empty()) {
             cout << "\n[Info] No sales records found yet.\n";
@@ -125,7 +156,7 @@ public:
         }
         cout << "-----------------------------------------\n";
         cout << "Total Revenue Generated: $" << fixed << setprecision(2) << totalRevenue << "\n";
-        cout << "=========================================\n";
+        cout << "========================================= \n";
     }
 };
 
@@ -138,8 +169,18 @@ int main() {
         cout << "1. Record a New Sale\n";
         cout << "2. View Sales History & Revenue\n";
         cout << "3. Exit\n";
+        
+        // Validate main menu choice as well!
         cout << "Enter your choice (1-3): ";
         cin >> choice;
+        
+        if (cin.fail()) {
+            cin.clear();
+            cin.ignore(numeric_limits<streamsize>::max(), '\n');
+            choice = 0; // force default error branch
+        } else {
+            cin.ignore(numeric_limits<streamsize>::max(), '\n');
+        }
 
         switch (choice) {
             case 1:
