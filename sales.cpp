@@ -3,7 +3,7 @@
 #include <string>
 #include <iomanip>
 #include <limits>
-#include "sqlite3.h" // Include SQLite header
+#include "sqlite3.h"
 
 using namespace std;
 
@@ -19,7 +19,6 @@ class SalesModule {
 private:
     sqlite3* db;
 
-    // Helper: Safely get a valid positive integer
     int getValidInt(const string& prompt) {
         int value;
         while (true) {
@@ -36,7 +35,6 @@ private:
         }
     }
 
-    // Helper: Safely get a valid price decimal
     double getValidDouble(const string& prompt) {
         double value;
         while (true) {
@@ -53,7 +51,6 @@ private:
         }
     }
 
-    // Initialize database connection and create table if it doesn't exist
     void initDatabase() {
         int rc = sqlite3_open("inventory.db", &db);
         if (rc) {
@@ -61,7 +58,6 @@ private:
             return;
         }
 
-        // Create SQL table for sales
         string sql = "CREATE TABLE IF NOT EXISTS sales ("
                      "sale_id INTEGER PRIMARY KEY AUTOINCREMENT, "
                      "item_name TEXT NOT NULL, "
@@ -84,7 +80,7 @@ public:
 
     ~SalesModule() {
         if (db) {
-            sqlite3_close(db); // Cleanly close database connection on exit
+            sqlite3_close(db);
         }
     }
 
@@ -98,7 +94,6 @@ public:
         double pricePerUnit = getValidDouble("Enter Price Per Unit ($): ");
         double totalAmount = quantity * pricePerUnit;
 
-        // Use parameterized SQL query to insert data safely (prevents SQL injection)
         string sql = "INSERT INTO sales (item_name, quantity, price_per_unit, total_amount) VALUES (?, ?, ?, ?);";
         sqlite3_stmt* stmt;
         
@@ -108,7 +103,6 @@ public:
             return;
         }
 
-        // Bind C++ variables to SQL query question marks (?)
         sqlite3_bind_text(stmt, 1, itemName.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_int(stmt, 2, quantity);
         sqlite3_bind_double(stmt, 3, pricePerUnit);
@@ -122,7 +116,7 @@ public:
             cout << "[Error] Could not insert sale into database.\n";
         }
 
-        sqlite3_finalize(stmt); // Free statement memory
+        sqlite3_finalize(stmt);
     }
 
     void viewSalesHistory() {
@@ -136,7 +130,6 @@ public:
             return;
         }
 
-        // Loop through all rows returned by the SQL query
         while (sqlite3_step(stmt) == SQLITE_ROW) {
             SaleItem sale;
             sale.saleId = sqlite3_column_int(stmt, 0);
