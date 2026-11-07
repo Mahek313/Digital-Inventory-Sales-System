@@ -2,9 +2,8 @@
 #include <vector>
 #include <string>
 #include <iomanip>
-#include <fstream>
-#include <sstream>
-#include <limits> // Required for numeric_limits
+#include <limits>
+#include "sqlite3.h" // Include SQLite header
 
 using namespace std;
 
@@ -18,35 +17,31 @@ struct SaleItem {
 
 class SalesModule {
 private:
-    vector<SaleItem> salesRecords;
-    int nextId = 101;
+    sqlite3* db;
 
-    // HELPER: Safely get a valid positive integer from the user (Anti-Crash)
+    // Helper: Safely get a valid positive integer
     int getValidInt(const string& prompt) {
         int value;
         while (true) {
             cout << prompt;
             cin >> value;
-            
-            // Check if user entered non-numbers or negative numbers
             if (cin.fail() || value <= 0) {
-                cin.clear(); // Clear the error flag
-                cin.ignore(numeric_limits<streamsize>::max(), '\n'); // Discard bad input
+                cin.clear();
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
                 cout << "[Error] Invalid input. Please enter a valid positive number.\n";
             } else {
-                cin.ignore(numeric_limits<streamsize>::max(), '\n'); // Clear trailing newline
+                cin.ignore(numeric_limits<streamsize>::max(), '\n');
                 return value;
             }
         }
     }
 
-    // HELPER: Safely get a valid positive decimal/price from the user (Anti-Crash)
+    // Helper: Safely get a valid price decimal
     double getValidDouble(const string& prompt) {
         double value;
         while (true) {
             cout << prompt;
             cin >> value;
-            
             if (cin.fail() || value < 0) {
                 cin.clear();
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
@@ -58,85 +53,108 @@ private:
         }
     }
 
-    void saveToFile() {
-        ofstream outFile("sales_data.txt");
-        for (const auto& sale : salesRecords) {
-            outFile << sale.saleId << "," 
-                    << sale.itemName << "," 
-                    << sale.quantity << "," 
-                    << sale.pricePerUnit << "," 
-                    << sale.totalAmount << "\n";
+    // Initialize database connection and create table if it doesn't exist
+    void initDatabase() {
+        int rc = sqlite3_open("inventory.db", &db);
+        if (rc) {
+            cout << "[Error] Can't open database: " << sqlite3_errmsg(db) << endl;
+            return;
         }
-        outFile.close();
-    }
 
-    void loadFromFile() {
-        ifstream inFile("sales_data.txt");
-        if (!inFile) return;
-
-        salesRecords.clear();
-        string line;
-
-        while (getline(inFile, line)) {
-            if (line.empty()) continue;
-
-            stringstream ss(line);
-            string idStr, name, qtyStr, priceStr, totalStr;
-
-            getline(ss, idStr, ',');
-            getline(ss, name, ',');
-            getline(ss, qtyStr, ',');
-            getline(ss, priceStr, ',');
-            getline(ss, totalStr, ',');
-
-            SaleItem sale;
-            sale.saleId = stoi(idStr);
-            sale.itemName = name;
-            sale.quantity = stoi(qtyStr);
-            sale.pricePerUnit = stod(priceStr);
-            sale.totalAmount = stod(totalStr);
-
-            salesRecords.push_back(sale);
-            nextId = sale.saleId + 1;
+        // Create SQL table for sales
+        string sql = "CREATE TABLE IF NOT EXISTS sales ("
+                     "sale_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                     "item_name TEXT NOT NULL, "
+                     "quantity INTEGER NOT NULL, "
+                     "price_per_unit REAL NOT NULL, "
+                     "total_amount REAL NOT NULL);";
+        
+        char* errMsg = nullptr;
+        rc = sqlite3_exec(db, sql.c_str(), 0, 0, &errMsg);
+        if (rc != SQLITE_OK) {
+            cout << "[SQL Error] " << errMsg << endl;
+            sqlite3_free(errMsg);
         }
-        inFile.close();
     }
 
 public:
     SalesModule() {
-        loadFromFile();
+        initDatabase();
+    }
+
+    ~SalesModule() {
+        if (db) {
+            sqlite3_close(db); // Cleanly close database connection on exit
+        }
     }
 
     void recordSale() {
-        SaleItem item;
-        item.saleId = nextId++;
-        
+        string itemName;
         cout << "\n--- Record New Sale ---\n";
         cout << "Enter Item Name: ";
-        getline(cin, item.itemName);
+        getline(cin, itemName);
+
+        int quantity = getValidInt("Enter Quantity Sold: ");
+        double pricePerUnit = getValidDouble("Enter Price Per Unit ($): ");
+        double totalAmount = quantity * pricePerUnit;
+
+        // Use parameterized SQL query to insert data safely (prevents SQL injection)
+        string sql = "INSERT INTO sales (item_name, quantity, price_per_unit, total_amount) VALUES (?, ?, ?, ?);";
+        sqlite3_stmt* stmt;
         
-        // Use our bulletproof input validators!
-        item.quantity = getValidInt("Enter Quantity Sold: ");
-        item.pricePerUnit = getValidDouble("Enter Price Per Unit ($): ");
-        
-        item.totalAmount = item.quantity * item.pricePerUnit;
-        
-        salesRecords.push_back(item);
-        saveToFile();
-        
-        cout << "\n[Success] Sale recorded and safely stored! Sale ID: " << item.saleId << "\n";
+        int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
+        if (rc != SQLITE_OK) {
+            cout << "[Error] Failed to prepare statement: " << sqlite3_errmsg(db) << "\n";
+            return;
+        }
+
+        // Bind C++ variables to SQL query question marks (?)
+        sqlite3_bind_text(stmt, 1, itemName.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(stmt, 2, quantity);
+        sqlite3_bind_double(stmt, 3, pricePerUnit);
+        sqlite3_bind_double(stmt, 4, totalAmount);
+
+        rc = sqlite3_step(stmt);
+        if (rc == SQLITE_DONE) {
+            int sqliteId = static_cast<int>(sqlite3_last_insert_rowid(db));
+            cout << "\n[Success] Sale recorded in SQLite database! Sale ID: " << sqliteId << "\n";
+        } else {
+            cout << "[Error] Could not insert sale into database.\n";
+        }
+
+        sqlite3_finalize(stmt); // Free statement memory
     }
 
     void viewSalesHistory() {
-        loadFromFile();
-        
+        vector<SaleItem> salesRecords;
+        string sql = "SELECT sale_id, item_name, quantity, price_per_unit, total_amount FROM sales;";
+        sqlite3_stmt* stmt;
+
+        int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
+        if (rc != SQLITE_OK) {
+            cout << "[Error] Failed to fetch sales history: " << sqlite3_errmsg(db) << "\n";
+            return;
+        }
+
+        // Loop through all rows returned by the SQL query
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            SaleItem sale;
+            sale.saleId = sqlite3_column_int(stmt, 0);
+            sale.itemName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+            sale.quantity = sqlite3_column_int(stmt, 2);
+            sale.pricePerUnit = sqlite3_column_double(stmt, 3);
+            sale.totalAmount = sqlite3_column_double(stmt, 4);
+            salesRecords.push_back(sale);
+        }
+        sqlite3_finalize(stmt);
+
         if (salesRecords.empty()) {
-            cout << "\n[Info] No sales records found yet.\n";
+            cout << "\n[Info] No sales records found in database.\n";
             return;
         }
 
         cout << "\n=========================================\n";
-        cout << "          SALES HISTORY REPORT           \n";
+        cout << "      SALES HISTORY REPORT (SQLite)      \n";
         cout << "=========================================\n";
         cout << left << setw(10) << "Sale ID" 
              << setw(15) << "Item Name" 
@@ -156,7 +174,7 @@ public:
         }
         cout << "-----------------------------------------\n";
         cout << "Total Revenue Generated: $" << fixed << setprecision(2) << totalRevenue << "\n";
-        cout << "========================================= \n";
+        cout << "=========================================\n";
     }
 };
 
@@ -165,19 +183,18 @@ int main() {
     int choice;
 
     do {
-        cout << "\n=== DIGITAL INVENTORY: SALES MODULE ===\n";
+        cout << "\n=== DIGITAL INVENTORY: SALES MODULE (SQLITE) ===\n";
         cout << "1. Record a New Sale\n";
         cout << "2. View Sales History & Revenue\n";
         cout << "3. Exit\n";
         
-        // Validate main menu choice as well!
         cout << "Enter your choice (1-3): ";
         cin >> choice;
         
         if (cin.fail()) {
             cin.clear();
             cin.ignore(numeric_limits<streamsize>::max(), '\n');
-            choice = 0; // force default error branch
+            choice = 0;
         } else {
             cin.ignore(numeric_limits<streamsize>::max(), '\n');
         }
@@ -190,7 +207,7 @@ int main() {
                 sm.viewSalesHistory();
                 break;
             case 3:
-                cout << "\nExiting Sales Module. Data is safely stored!\n";
+                cout << "\nExiting Sales Module. Database safely saved in inventory.db!\n";
                 break;
             default:
                 cout << "\n[Error] Invalid choice. Please enter 1, 2, or 3.\n";
