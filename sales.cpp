@@ -2,10 +2,11 @@
 #include <vector>
 #include <string>
 #include <iomanip>
+#include <fstream>
+#include <sstream> // Required for safely parsing text lines
 
 using namespace std;
 
-// Structure to represent a single sale transaction
 struct SaleItem {
     int saleId;
     string itemName;
@@ -17,10 +18,61 @@ struct SaleItem {
 class SalesModule {
 private:
     vector<SaleItem> salesRecords;
-    int nextId = 101; // Starting ID for sales
+    int nextId = 101;
+
+    // Save all records cleanly to disk
+    void saveToFile() {
+        ofstream outFile("sales_data.txt");
+        for (const auto& sale : salesRecords) {
+            outFile << sale.saleId << "," 
+                    << sale.itemName << "," 
+                    << sale.quantity << "," 
+                    << sale.pricePerUnit << "," 
+                    << sale.totalAmount << "\n";
+        }
+        outFile.close();
+    }
+
+    // Load records safely using stringstream (No more parser glitches!)
+    void loadFromFile() {
+        ifstream inFile("sales_data.txt");
+        if (!inFile) return; // If file doesn't exist yet, exit quietly
+
+        salesRecords.clear();
+        string line;
+
+        // Read the file line by line
+        while (getline(inFile, line)) {
+            if (line.empty()) continue;
+
+            stringstream ss(line);
+            string idStr, name, qtyStr, priceStr, totalStr;
+
+            // Extract each piece separated by a comma
+            getline(ss, idStr, ',');
+            getline(ss, name, ',');
+            getline(ss, qtyStr, ',');
+            getline(ss, priceStr, ',');
+            getline(ss, totalStr, ',');
+
+            SaleItem sale;
+            sale.saleId = stoi(idStr);         // Convert string to integer
+            sale.itemName = name;
+            sale.quantity = stoi(qtyStr);      // Convert string to integer
+            sale.pricePerUnit = stod(priceStr); // Convert string to double (decimal)
+            sale.totalAmount = stod(totalStr); // Convert string to double (decimal)
+
+            salesRecords.push_back(sale);
+            nextId = sale.saleId + 1; // Keep track of the next unique ID
+        }
+        inFile.close();
+    }
 
 public:
-    // Function to record a new sale
+    SalesModule() {
+        loadFromFile(); // Automatically load past sales when app starts!
+    }
+
     void recordSale() {
         SaleItem item;
         item.saleId = nextId++;
@@ -36,15 +88,17 @@ public:
         cout << "Enter Price Per Unit: ";
         cin >> item.pricePerUnit;
         
-        // Calculate total amount
         item.totalAmount = item.quantity * item.pricePerUnit;
         
         salesRecords.push_back(item);
-        cout << "\n[Success] Sale recorded successfully! Sale ID: " << item.saleId << "\n";
+        saveToFile(); // Save immediately to disk
+        
+        cout << "\n[Success] Sale recorded and safely stored! Sale ID: " << item.saleId << "\n";
     }
 
-    // Function to display all sales records
     void viewSalesHistory() {
+        loadFromFile(); // Refresh data from file before viewing
+        
         if (salesRecords.empty()) {
             cout << "\n[Info] No sales records found yet.\n";
             return;
@@ -95,7 +149,7 @@ int main() {
                 sm.viewSalesHistory();
                 break;
             case 3:
-                cout << "\nExiting Sales Module. Good luck with your mini-project!\n";
+                cout << "\nExiting Sales Module. Data is safely stored!\n";
                 break;
             default:
                 cout << "\n[Error] Invalid choice. Please enter 1, 2, or 3.\n";
