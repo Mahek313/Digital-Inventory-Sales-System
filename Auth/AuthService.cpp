@@ -271,19 +271,16 @@ bool AuthService::login(
     std::string& error
 ) {
 
-    // 1. Validate input
     if (username.empty() || password.empty()) {
         error = "Username and password cannot be empty.";
         return false;
     }
 
-    // 2. Check database connection
     if (db == nullptr) {
         error = "Database is not connected.";
         return false;
     }
 
-    // 3. Prepare SQL query
     const char* sql =
         "SELECT user_id, username, password_hash, role "
         "FROM users WHERE username = ?;";
@@ -299,7 +296,6 @@ bool AuthService::login(
         return false;
     }
 
-    // 4. Bind username
     result = sqlite3_bind_text(
         statement, 1, username.c_str(), -1, SQLITE_TRANSIENT
     );
@@ -310,7 +306,6 @@ bool AuthService::login(
         return false;
     }
 
-    // 5. Execute SELECT query
     result = sqlite3_step(statement);
 
     if (result != SQLITE_ROW) {
@@ -319,7 +314,6 @@ bool AuthService::login(
         return false;
     }
 
-    // 6. Retrieve user information
     int userId = sqlite3_column_int(statement, 0);
 
     const unsigned char* dbUsername =
@@ -351,20 +345,171 @@ bool AuthService::login(
         reinterpret_cast<const char*>(dbRole)
     );
 
-    // 7. Verify entered password
     if (!verifyPassword(password, storedHash)) {
         error = "Invalid username or password.";
         sqlite3_finalize(statement);
         return false;
     }
 
-    // 8. Store logged-in user details
     loggedInUser.userId = userId;
     loggedInUser.username = storedUsername;
     loggedInUser.role = storedRole;
 
-    // 9. Release prepared statement
     sqlite3_finalize(statement);
+
+    return true;
+}
+
+// Check whether user is Admin
+bool AuthService::isAdmin(const User& user) const {
+    return user.role == "admin";
+}
+
+// Check whether user is Staff
+bool AuthService::isStaff(const User& user) const {
+    return user.role == "staff";
+}
+
+// Create the first Admin account only
+bool AuthService::createInitialAdmin(
+    const std::string& username,
+    const std::string& password,
+    std::string& error
+) {
+
+    if (username.empty() || password.empty()) {
+        error = "Username and password cannot be empty.";
+        return false;
+    }
+
+    if (username.length() < 3 || username.length() > 30) {
+        error = "Username must be between 3 and 30 characters.";
+        return false;
+    }
+
+    if (password.length() < 8) {
+        error = "Password must contain at least 8 characters.";
+        return false;
+    }
+
+    if (db == nullptr) {
+        error = "Database is not connected.";
+        return false;
+    }
+
+    char* errorMessage = nullptr;
+
+    int result = sqlite3_exec(
+        db, "BEGIN IMMEDIATE;", nullptr, nullptr, &errorMessage
+    );
+
+    if (result != SQLITE_OK) {
+        error = errorMessage ? errorMessage : sqlite3_errmsg(db);
+        sqlite3_free(errorMessage);
+        return false;
+    }
+
+    const char* checkSql =
+        "SELECT COUNT(*) FROM users WHERE role = 'admin';";
+
+    sqlite3_stmt* checkStatement = nullptr;
+
+    result = sqlite3_prepare_v2(
+        db, checkSql, -1, &checkStatement, nullptr
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    result = sqlite3_step(checkStatement);
+
+    if (result != SQLITE_ROW) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(checkStatement);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    int adminCount = sqlite3_column_int(checkStatement, 0);
+
+    sqlite3_finalize(checkStatement);
+
+    if (adminCount > 0) {
+        error = "An Admin account already exists.";
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    std::string passwordHash;
+
+    if (!generatePasswordHash(password, passwordHash)) {
+        error = "Password hashing failed.";
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    const char* insertSql =
+        "INSERT INTO users (username, password_hash, role) "
+        "VALUES (?, ?, 'admin');";
+
+    sqlite3_stmt* insertStatement = nullptr;
+
+    result = sqlite3_prepare_v2(
+        db, insertSql, -1, &insertStatement, nullptr
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    result = sqlite3_bind_text(
+        insertStatement, 1, username.c_str(), -1, SQLITE_TRANSIENT
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(insertStatement);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    result = sqlite3_bind_text(
+        insertStatement, 2, passwordHash.c_str(), -1, SQLITE_TRANSIENT
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(insertStatement);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    result = sqlite3_step(insertStatement);
+
+    if (result != SQLITE_DONE) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(insertStatement);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
+
+    sqlite3_finalize(insertStatement);
+
+    result = sqlite3_exec(
+        db, "COMMIT;", nullptr, nullptr, &errorMessage
+    );
+
+    if (result != SQLITE_OK) {
+        error = errorMessage ? errorMessage : sqlite3_errmsg(db);
+        sqlite3_free(errorMessage);
+        sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, nullptr);
+        return false;
+    }
 
     return true;
 }

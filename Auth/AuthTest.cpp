@@ -7,6 +7,7 @@ int main() {
     AuthService auth;
     std::string error;
 
+    // Connect to database
     if (!auth.open(error)) {
         std::cout << "Database connection failed: "
                   << error << "\n";
@@ -32,17 +33,20 @@ int main() {
     std::cout << "Enter password: ";
     std::cin >> password;
 
+    // Registration
     if (choice == 1) {
 
         if (auth.registerUser(username, password, error)) {
             std::cout << "\nRegistration successful!\n";
+            std::cout << "Assigned role: staff\n";
         }
         else {
             std::cout << "\nRegistration failed: "
                       << error << "\n";
         }
-
     }
+
+    // Login
     else if (choice == 2) {
 
         User loggedInUser;
@@ -50,6 +54,7 @@ int main() {
         if (auth.login(username, password, loggedInUser, error)) {
 
             std::cout << "\nLogin successful!\n";
+
             std::cout << "Welcome, "
                       << loggedInUser.username << "!\n";
 
@@ -58,13 +63,22 @@ int main() {
 
             std::cout << "Role: "
                       << loggedInUser.role << "\n";
+
+            // Role verification
+            std::cout << "Is Admin: "
+                      << (auth.isAdmin(loggedInUser) ? "Yes" : "No")
+                      << "\n";
+
+            std::cout << "Is Staff: "
+                      << (auth.isStaff(loggedInUser) ? "Yes" : "No")
+                      << "\n";
         }
         else {
             std::cout << "\nLogin failed: "
                       << error << "\n";
         }
-
     }
+
     else {
         std::cout << "Invalid choice.\n";
     }

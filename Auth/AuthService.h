@@ -24,13 +24,21 @@ public:
         const std::string& password,
         std::string& error
     );
-
+bool createInitialAdmin(
+    const std::string& username,
+    const std::string& password,
+    std::string& error
+);
     bool login(
         const std::string& username,
         const std::string& password,
         User& loggedInUser,
         std::string& error
     );
+
+    // Role verification
+    bool isAdmin(const User& user) const;
+    bool isStaff(const User& user) const;
 };
 
 #endif
