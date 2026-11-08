@@ -35,12 +35,10 @@ static bool generatePasswordHash(
     std::vector<unsigned char> salt(16);
     std::vector<unsigned char> hash(32);
 
-    // Generate random salt
     if (RAND_bytes(salt.data(), salt.size()) != 1) {
         return false;
     }
 
-    // Derive password hash
     if (PKCS5_PBKDF2_HMAC(
         password.c_str(),
         static_cast<int>(password.size()),
@@ -54,7 +52,6 @@ static bool generatePasswordHash(
         return false;
     }
 
-    // Store algorithm, iterations, salt and hash
     passwordHash =
         "pbkdf2_sha256$" +
         std::to_string(iterations) + "$" +
@@ -75,11 +72,13 @@ static bool verifyPassword(
     std::string iterationsText;
     std::string saltHex;
     std::string hashHex;
+    std::string extra;
 
     if (!std::getline(input, algorithm, '$') ||
         !std::getline(input, iterationsText, '$') ||
         !std::getline(input, saltHex, '$') ||
-        !std::getline(input, hashHex, '$')) {
+        !std::getline(input, hashHex, '$') ||
+        std::getline(input, extra, '$')) {
         return false;
     }
 
@@ -94,7 +93,6 @@ static bool verifyPassword(
     std::vector<unsigned char> expectedHash(32);
     std::vector<unsigned char> actualHash(32);
 
-    // Convert hexadecimal text into bytes
     auto fromHex = [](const std::string& hex,
                       std::vector<unsigned char>& bytes) {
         for (size_t i = 0; i < bytes.size(); i++) {
@@ -115,7 +113,6 @@ static bool verifyPassword(
         return false;
     }
 
-    // Generate hash from entered password
     if (PKCS5_PBKDF2_HMAC(
         password.c_str(),
         static_cast<int>(password.size()),
@@ -129,7 +126,6 @@ static bool verifyPassword(
         return false;
     }
 
-    // Compare hashes in constant time
     return CRYPTO_memcmp(
         actualHash.data(),
         expectedHash.data(),
@@ -192,7 +188,6 @@ bool AuthService::registerUser(
     std::string& error
 ) {
 
-    // 1. Validate input
     if (username.empty() || password.empty()) {
         error = "Username and password cannot be empty.";
         return false;
@@ -208,13 +203,11 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 2. Check database connection
     if (db == nullptr) {
         error = "Database is not connected.";
         return false;
     }
 
-    // 3. Generate secure password hash
     std::string passwordHash;
 
     if (!generatePasswordHash(password, passwordHash)) {
@@ -222,7 +215,6 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 4. Prepare SQL query
     const char* sql =
         "INSERT INTO users (username, password_hash, role) "
         "VALUES (?, ?, 'staff');";
@@ -238,7 +230,6 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 5. Bind username
     result = sqlite3_bind_text(
         statement, 1, username.c_str(), -1, SQLITE_TRANSIENT
     );
@@ -249,7 +240,6 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 6. Bind password hash
     result = sqlite3_bind_text(
         statement, 2, passwordHash.c_str(), -1, SQLITE_TRANSIENT
     );
@@ -260,7 +250,6 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 7. Execute INSERT query
     result = sqlite3_step(statement);
 
     if (result != SQLITE_DONE) {
@@ -269,7 +258,112 @@ bool AuthService::registerUser(
         return false;
     }
 
-    // 8. Release prepared statement
+    sqlite3_finalize(statement);
+
+    return true;
+}
+
+// Login an existing user
+bool AuthService::login(
+    const std::string& username,
+    const std::string& password,
+    User& loggedInUser,
+    std::string& error
+) {
+
+    // 1. Validate input
+    if (username.empty() || password.empty()) {
+        error = "Username and password cannot be empty.";
+        return false;
+    }
+
+    // 2. Check database connection
+    if (db == nullptr) {
+        error = "Database is not connected.";
+        return false;
+    }
+
+    // 3. Prepare SQL query
+    const char* sql =
+        "SELECT user_id, username, password_hash, role "
+        "FROM users WHERE username = ?;";
+
+    sqlite3_stmt* statement = nullptr;
+
+    int result = sqlite3_prepare_v2(
+        db, sql, -1, &statement, nullptr
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        return false;
+    }
+
+    // 4. Bind username
+    result = sqlite3_bind_text(
+        statement, 1, username.c_str(), -1, SQLITE_TRANSIENT
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 5. Execute SELECT query
+    result = sqlite3_step(statement);
+
+    if (result != SQLITE_ROW) {
+        error = "Invalid username or password.";
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 6. Retrieve user information
+    int userId = sqlite3_column_int(statement, 0);
+
+    const unsigned char* dbUsername =
+        sqlite3_column_text(statement, 1);
+
+    const unsigned char* dbPasswordHash =
+        sqlite3_column_text(statement, 2);
+
+    const unsigned char* dbRole =
+        sqlite3_column_text(statement, 3);
+
+    if (dbUsername == nullptr ||
+        dbPasswordHash == nullptr ||
+        dbRole == nullptr) {
+        error = "Invalid username or password.";
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    std::string storedUsername(
+        reinterpret_cast<const char*>(dbUsername)
+    );
+
+    std::string storedHash(
+        reinterpret_cast<const char*>(dbPasswordHash)
+    );
+
+    std::string storedRole(
+        reinterpret_cast<const char*>(dbRole)
+    );
+
+    // 7. Verify entered password
+    if (!verifyPassword(password, storedHash)) {
+        error = "Invalid username or password.";
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 8. Store logged-in user details
+    loggedInUser.userId = userId;
+    loggedInUser.username = storedUsername;
+    loggedInUser.role = storedRole;
+
+    // 9. Release prepared statement
     sqlite3_finalize(statement);
 
     return true;
