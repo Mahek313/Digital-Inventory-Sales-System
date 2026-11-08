@@ -1,15 +1,20 @@
 
 #include "AuthService.h"
+
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <openssl/crypto.h>
+
 #include <sstream>
 #include <iomanip>
 #include <vector>
 #include <string>
-#include <openssl/crypto.h>
 
 // Convert binary data into hexadecimal text
-static std::string toHex(const unsigned char* data, size_t length) {
+static std::string toHex(
+    const unsigned char* data,
+    size_t length
+) {
     std::ostringstream result;
 
     for (size_t i = 0; i < length; i++) {
@@ -19,7 +24,6 @@ static std::string toHex(const unsigned char* data, size_t length) {
 
     return result.str();
 }
-
 
 // Generate a secure password hash
 static bool generatePasswordHash(
@@ -31,10 +35,12 @@ static bool generatePasswordHash(
     std::vector<unsigned char> salt(16);
     std::vector<unsigned char> hash(32);
 
+    // Generate random salt
     if (RAND_bytes(salt.data(), salt.size()) != 1) {
         return false;
     }
 
+    // Derive password hash
     if (PKCS5_PBKDF2_HMAC(
         password.c_str(),
         static_cast<int>(password.size()),
@@ -48,6 +54,7 @@ static bool generatePasswordHash(
         return false;
     }
 
+    // Store algorithm, iterations, salt and hash
     passwordHash =
         "pbkdf2_sha256$" +
         std::to_string(iterations) + "$" +
@@ -57,14 +64,17 @@ static bool generatePasswordHash(
     return true;
 }
 
-// Verify a password against its stored hash
+// Verify password against stored hash
 static bool verifyPassword(
     const std::string& password,
     const std::string& storedHash
 ) {
     std::istringstream input(storedHash);
 
-    std::string algorithm, iterationsText, saltHex, hashHex;
+    std::string algorithm;
+    std::string iterationsText;
+    std::string saltHex;
+    std::string hashHex;
 
     if (!std::getline(input, algorithm, '$') ||
         !std::getline(input, iterationsText, '$') ||
@@ -84,6 +94,7 @@ static bool verifyPassword(
     std::vector<unsigned char> expectedHash(32);
     std::vector<unsigned char> actualHash(32);
 
+    // Convert hexadecimal text into bytes
     auto fromHex = [](const std::string& hex,
                       std::vector<unsigned char>& bytes) {
         for (size_t i = 0; i < bytes.size(); i++) {
@@ -104,6 +115,7 @@ static bool verifyPassword(
         return false;
     }
 
+    // Generate hash from entered password
     if (PKCS5_PBKDF2_HMAC(
         password.c_str(),
         static_cast<int>(password.size()),
@@ -117,6 +129,7 @@ static bool verifyPassword(
         return false;
     }
 
+    // Compare hashes in constant time
     return CRYPTO_memcmp(
         actualHash.data(),
         expectedHash.data(),
@@ -124,20 +137,21 @@ static bool verifyPassword(
     ) == 0;
 }
 
-
+// Constructor
 AuthService::AuthService() {
     db = nullptr;
 }
 
+// Destructor
 AuthService::~AuthService() {
     if (db != nullptr) {
         sqlite3_close(db);
     }
 }
 
+// Connect to database and create users table
 bool AuthService::open(std::string& error) {
 
-    // Connect to the existing project database
     int result = sqlite3_open("inventory.db", &db);
 
     if (result != SQLITE_OK) {
@@ -147,7 +161,6 @@ bool AuthService::open(std::string& error) {
         return false;
     }
 
-    // Create users table if it does not exist
     const char* sql = R"(
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -159,13 +172,105 @@ bool AuthService::open(std::string& error) {
 
     char* errorMessage = nullptr;
 
-    result = sqlite3_exec(db, sql, nullptr, nullptr, &errorMessage);
+    result = sqlite3_exec(
+        db, sql, nullptr, nullptr, &errorMessage
+    );
 
     if (result != SQLITE_OK) {
-        error = errorMessage;
+        error = errorMessage ? errorMessage : sqlite3_errmsg(db);
         sqlite3_free(errorMessage);
         return false;
     }
+
+    return true;
+}
+
+// Register a new staff user
+bool AuthService::registerUser(
+    const std::string& username,
+    const std::string& password,
+    std::string& error
+) {
+
+    // 1. Validate input
+    if (username.empty() || password.empty()) {
+        error = "Username and password cannot be empty.";
+        return false;
+    }
+
+    if (username.length() < 3 || username.length() > 30) {
+        error = "Username must be between 3 and 30 characters.";
+        return false;
+    }
+
+    if (password.length() < 8) {
+        error = "Password must contain at least 8 characters.";
+        return false;
+    }
+
+    // 2. Check database connection
+    if (db == nullptr) {
+        error = "Database is not connected.";
+        return false;
+    }
+
+    // 3. Generate secure password hash
+    std::string passwordHash;
+
+    if (!generatePasswordHash(password, passwordHash)) {
+        error = "Password hashing failed.";
+        return false;
+    }
+
+    // 4. Prepare SQL query
+    const char* sql =
+        "INSERT INTO users (username, password_hash, role) "
+        "VALUES (?, ?, 'staff');";
+
+    sqlite3_stmt* statement = nullptr;
+
+    int result = sqlite3_prepare_v2(
+        db, sql, -1, &statement, nullptr
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        return false;
+    }
+
+    // 5. Bind username
+    result = sqlite3_bind_text(
+        statement, 1, username.c_str(), -1, SQLITE_TRANSIENT
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 6. Bind password hash
+    result = sqlite3_bind_text(
+        statement, 2, passwordHash.c_str(), -1, SQLITE_TRANSIENT
+    );
+
+    if (result != SQLITE_OK) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 7. Execute INSERT query
+    result = sqlite3_step(statement);
+
+    if (result != SQLITE_DONE) {
+        error = sqlite3_errmsg(db);
+        sqlite3_finalize(statement);
+        return false;
+    }
+
+    // 8. Release prepared statement
+    sqlite3_finalize(statement);
 
     return true;
 }
