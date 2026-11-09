@@ -62,10 +62,23 @@ void SalesService::initDatabase() {
         sqlite3_free(errMsg);
     }
 
-    // 2. Create sales table with product_id foreign key constraint
+    // 2. Ensure products table exists (Fallback safety so products table is always present)
+    string createProductsSql = "CREATE TABLE IF NOT EXISTS products ("
+                               "product_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                               "name TEXT NOT NULL, "
+                               "price REAL NOT NULL, "
+                               "stock_quantity INTEGER NOT NULL);";
+    rc = sqlite3_exec(db, createProductsSql.c_str(), 0, 0, &errMsg);
+    if (rc != SQLITE_OK) {
+        cout << "[SQL Error creating products table] " << errMsg << endl;
+        sqlite3_free(errMsg);
+    }
+
+    // 3. Create sales table with item_name and product_id foreign key constraint
     string sql = "CREATE TABLE IF NOT EXISTS sales ("
                  "sale_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-                 "product_id INTEGER NOT NULL, "
+                 "product_id INTEGER, "
+                 "item_name TEXT NOT NULL, "
                  "quantity INTEGER NOT NULL, "
                  "price_per_unit REAL NOT NULL, "
                  "total_amount REAL NOT NULL, "
@@ -73,13 +86,41 @@ void SalesService::initDatabase() {
     
     rc = sqlite3_exec(db, sql.c_str(), 0, 0, &errMsg);
     if (rc != SQLITE_OK) {
-        cout << "[SQL Error] " << errMsg << endl;
+        cout << "[SQL Error creating sales table] " << errMsg << endl;
         sqlite3_free(errMsg);
     }
 
-    // 3. Safe migration check: add product_id if legacy sales table exists without it
-    string migrateSql = "ALTER TABLE sales ADD COLUMN product_id INTEGER REFERENCES products(product_id);";
-    sqlite3_exec(db, migrateSql.c_str(), 0, 0, nullptr); // Ignored if column already exists
+    // 4. Safe migration check: verify if product_id and item_name columns exist
+    bool hasProductId = false;
+    bool hasItemName = false;
+    string checkCols = "PRAGMA table_info(sales);";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, checkCols.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char* colName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+            if (colName) {
+                if (string(colName) == "product_id") hasProductId = true;
+                if (string(colName) == "item_name") hasItemName = true;
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (!hasProductId) {
+        string migrate1 = "ALTER TABLE sales ADD COLUMN product_id INTEGER REFERENCES products(product_id);";
+        rc = sqlite3_exec(db, migrate1.c_str(), 0, 0, &errMsg);
+        if (rc != SQLITE_OK) {
+            if (errMsg) { sqlite3_free(errMsg); errMsg = nullptr; }
+        }
+    }
+
+    if (!hasItemName) {
+        string migrate2 = "ALTER TABLE sales ADD COLUMN item_name TEXT;";
+        rc = sqlite3_exec(db, migrate2.c_str(), 0, 0, &errMsg);
+        if (rc != SQLITE_OK) {
+            if (errMsg) { sqlite3_free(errMsg); errMsg = nullptr; }
+        }
+    }
 }
 
 void SalesService::recordSale() {
@@ -87,18 +128,23 @@ void SalesService::recordSale() {
     int productId = getValidInt("Enter Product ID: ");
     int quantitySold = getValidInt("Enter Quantity Sold: ");
 
-    // Start Transaction for Atomicity
+    if (quantitySold <= 0) {
+        cout << "[Error] Quantity must be greater than zero.\n";
+        return;
+    }
+
     char* errMsg = nullptr;
-    int rc = sqlite3_exec(db, "BEGIN TRANSACTION;", 0, 0, &errMsg);
+    // Use BEGIN IMMEDIATE for strict concurrency control and transaction locking
+    int rc = sqlite3_exec(db, "BEGIN IMMEDIATE;", 0, 0, &errMsg);
     if (rc != SQLITE_OK) {
-        cout << "[Error] Failed to begin transaction: " << errMsg << "\n";
+        cout << "[Error] Failed to begin immediate transaction: " << errMsg << "\n";
         sqlite3_free(errMsg);
         return;
     }
 
-    // Step 1: Check if product exists and fetch current stock & selling price
-    string checkSql = "SELECT product_name, selling_price, stock_quantity FROM products WHERE product_id = ?;";
-    sqlite3_stmt* checkStmt;
+    // Step 1: Check if product exists and fetch product name, selling price, and stock
+    string checkSql = "SELECT name, price, stock_quantity FROM products WHERE product_id = ?;";
+    sqlite3_stmt* checkStmt = nullptr;
     rc = sqlite3_prepare_v2(db, checkSql.c_str(), -1, &checkStmt, nullptr);
     if (rc != SQLITE_OK) {
         cout << "[Error] Failed to query product: " << sqlite3_errmsg(db) << "\n";
@@ -136,32 +182,9 @@ void SalesService::recordSale() {
 
     double totalAmount = quantitySold * sellingPrice;
 
-    // Step 3: Insert into sales table
-    string insertSql = "INSERT INTO sales (product_id, quantity, price_per_unit, total_amount) VALUES (?, ?, ?, ?);";
-    sqlite3_stmt* insertStmt;
-    rc = sqlite3_prepare_v2(db, insertSql.c_str(), -1, &insertStmt, nullptr);
-    if (rc != SQLITE_OK) {
-        cout << "[Error] Failed to prepare insert statement: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
-        return;
-    }
-
-    sqlite3_bind_int(insertStmt, 1, productId);
-    sqlite3_bind_int(insertStmt, 2, quantitySold);
-    sqlite3_bind_double(insertStmt, 3, sellingPrice);
-    sqlite3_bind_double(insertStmt, 4, totalAmount);
-
-    if (sqlite3_step(insertStmt) != SQLITE_DONE) {
-        cout << "[Error] Could not insert sale record.\n";
-        sqlite3_finalize(insertStmt);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
-        return;
-    }
-    sqlite3_finalize(insertStmt);
-
-    // Step 4: Deduct stock from products table
-    string updateSql = "UPDATE products SET stock_quantity = stock_quantity - ? WHERE product_id = ?;";
-    sqlite3_stmt* updateStmt;
+    // Step 3: Deduct stock using conditional UPDATE with stock_quantity >= ?
+    string updateSql = "UPDATE products SET stock_quantity = stock_quantity - ? WHERE product_id = ? AND stock_quantity >= ?;";
+    sqlite3_stmt* updateStmt = nullptr;
     rc = sqlite3_prepare_v2(db, updateSql.c_str(), -1, &updateStmt, nullptr);
     if (rc != SQLITE_OK) {
         cout << "[Error] Failed to prepare stock update statement: " << sqlite3_errmsg(db) << "\n";
@@ -171,6 +194,7 @@ void SalesService::recordSale() {
 
     sqlite3_bind_int(updateStmt, 1, quantitySold);
     sqlite3_bind_int(updateStmt, 2, productId);
+    sqlite3_bind_int(updateStmt, 3, quantitySold);
 
     if (sqlite3_step(updateStmt) != SQLITE_DONE) {
         cout << "[Error] Could not update product stock quantity.\n";
@@ -179,6 +203,37 @@ void SalesService::recordSale() {
         return;
     }
     sqlite3_finalize(updateStmt);
+
+    // Verify exactly 1 row was updated
+    if (sqlite3_changes(db) != 1) {
+        cout << "[Error] Stock deduction failed or conflicted. Rolling back transaction.\n";
+        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        return;
+    }
+
+    // Step 4: Insert into sales table supplying product_id and item_name
+    string insertSql = "INSERT INTO sales (product_id, item_name, quantity, price_per_unit, total_amount) VALUES (?, ?, ?, ?, ?);";
+    sqlite3_stmt* insertStmt = nullptr;
+    rc = sqlite3_prepare_v2(db, insertSql.c_str(), -1, &insertStmt, nullptr);
+    if (rc != SQLITE_OK) {
+        cout << "[Error] Failed to prepare insert statement: " << sqlite3_errmsg(db) << "\n";
+        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        return;
+    }
+
+    sqlite3_bind_int(insertStmt, 1, productId);
+    sqlite3_bind_text(insertStmt, 2, productName.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(insertStmt, 3, quantitySold);
+    sqlite3_bind_double(insertStmt, 4, sellingPrice);
+    sqlite3_bind_double(insertStmt, 5, totalAmount);
+
+    if (sqlite3_step(insertStmt) != SQLITE_DONE) {
+        cout << "[Error] Could not insert sale record.\n";
+        sqlite3_finalize(insertStmt);
+        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        return;
+    }
+    sqlite3_finalize(insertStmt);
 
     // Step 5: Commit Transaction
     rc = sqlite3_exec(db, "COMMIT;", 0, 0, &errMsg);
@@ -198,11 +253,11 @@ void SalesService::recordSale() {
 
 void SalesService::viewSalesHistory() {
     vector<SaleItem> salesRecords;
-    // Use LEFT JOIN to safely handle records even if product reference is missing
-    string sql = "SELECT s.sale_id, s.product_id, COALESCE(p.product_name, 'Unknown Product'), "
+    // Use COALESCE with p.name to correctly match the products table schema
+    string sql = "SELECT s.sale_id, s.product_id, COALESCE(p.name, s.item_name, 'Unknown Product'), "
                  "s.quantity, s.price_per_unit, s.total_amount "
                  "FROM sales s LEFT JOIN products p ON s.product_id = p.product_id;";
-    sqlite3_stmt* stmt;
+    sqlite3_stmt* stmt = nullptr;
 
     int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
     if (rc != SQLITE_OK) {

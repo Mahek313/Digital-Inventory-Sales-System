@@ -28,6 +28,9 @@ public:
 
     void recordSale();
     void viewSalesHistory();
+
+    // Getter method to share the database connection with InventoryService
+    sqlite3* getDatabaseConnection() const { return db; }
 };
 
 #endif
