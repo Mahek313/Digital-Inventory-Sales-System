@@ -14,8 +14,9 @@ void displayMenu() {
     cout << "5. Record Purchase / Stock In (Inventory Workflow)\n";
     cout << "6. Record a New Sale (by Product ID)\n";
     cout << "7. View Sales History & Revenue\n";
-    cout << "8. Exit\n";
-    cout << "Enter choice (1-8): ";
+    cout << "8. View Inventory Summary & Low Stock\n";
+    cout << "9. Exit\n";
+    cout << "Enter choice (1-9): ";
 }
 
 int main() {
@@ -35,34 +36,41 @@ int main() {
 
         switch (choice) {
             case 1: {
-                string name;
-                double purchasePrice, sellingPrice;
-                int stock;
+                Product p;
                 cout << "Enter Product Name: ";
-                getline(cin, name);
+                getline(cin, p.productName);
                 cout << "Enter Purchase Price ($): ";
-                cin >> purchasePrice;
+                cin >> p.purchasePrice;
                 cout << "Enter Selling Price ($): ";
-                cin >> sellingPrice;
+                cin >> p.sellingPrice;
                 cout << "Enter Initial Stock Quantity: ";
-                cin >> stock;
+                cin >> p.stockQuantity;
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
-                inventoryService.addProduct(name, purchasePrice, sellingPrice, stock);
+                string err;
+                if (inventoryService.addProduct(p, err)) {
+                    cout << "[Success] Product added successfully!\n";
+                } else {
+                    cout << "[Error] " << err << "\n";
+                }
                 break;
             }
             case 2:
                 inventoryService.viewInventory();
                 break;
             case 3: {
-                string catName;
+                string catName, err;
                 cout << "Enter Category Name to Add: ";
                 getline(cin, catName);
-                inventoryService.addCategory(catName);
+                if (inventoryService.addCategory(catName, err)) {
+                    cout << "[Success] Category added successfully.\n";
+                } else {
+                    cout << "[Error] " << err << "\n";
+                }
                 break;
             }
             case 4: {
-                string name, phone, email, address;
+                string name, phone, email, address, err;
                 cout << "Enter Supplier Name: ";
                 getline(cin, name);
                 cout << "Enter Phone: ";
@@ -71,7 +79,11 @@ int main() {
                 getline(cin, email);
                 cout << "Enter Address: ";
                 getline(cin, address);
-                inventoryService.addSupplier(name, phone, email, address);
+                if (inventoryService.addSupplier(name, phone, email, address, err)) {
+                    cout << "[Success] Supplier added successfully.\n";
+                } else {
+                    cout << "[Error] " << err << "\n";
+                }
                 break;
             }
             case 5: {
@@ -85,7 +97,12 @@ int main() {
                 cin >> pPrice;
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
-                inventoryService.restockProduct(prodId, qty, pPrice);
+                string err;
+                if (inventoryService.recordPurchase(prodId, qty, pPrice, err)) {
+                    cout << "[Success] Stock restocked and purchase recorded in transaction!\n";
+                } else {
+                    cout << "[Error] " << err << "\n";
+                }
                 break;
             }
             case 6:
@@ -95,12 +112,16 @@ int main() {
                 salesService.viewSalesHistory();
                 break;
             case 8:
+                inventoryService.getInventorySummary();
+                inventoryService.filterStock(5); // Low stock threshold example
+                break;
+            case 9:
                 cout << "Exiting application.\n";
                 break;
             default:
-                cout << "Invalid choice. Please enter a number between 1 and 8.\n";
+                cout << "Invalid choice. Please enter a number between 1 and 9.\n";
         }
-    } while (choice != 8);
+    } while (choice != 9);
 
     return 0;
 }
