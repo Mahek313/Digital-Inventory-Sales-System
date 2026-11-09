@@ -22,6 +22,28 @@ bool InventoryService::open(const string& filename) {
         cerr << "[SQL Error] Can't open database: " << sqlite3_errmsg(db) << endl;
         return false;
     }
+
+    char* errMsg = nullptr;
+    rc = sqlite3_exec(db, "PRAGMA foreign_keys = ON;", 0, 0, &errMsg);
+    if (rc != SQLITE_OK) {
+        cerr << "[SQL Error] Failed to enable foreign keys: "
+             << (errMsg ? errMsg : sqlite3_errmsg(db)) << endl;
+        sqlite3_free(errMsg);
+        return false;
+    }
+
+    sqlite3_stmt* foreignKeysStmt = nullptr;
+    rc = sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &foreignKeysStmt, nullptr);
+    if (rc != SQLITE_OK || sqlite3_step(foreignKeysStmt) != SQLITE_ROW ||
+        sqlite3_column_int(foreignKeysStmt, 0) != 1) {
+        cerr << "[SQL Error] Failed to verify that foreign keys are enabled: "
+             << (rc != SQLITE_OK ? sqlite3_errmsg(db) : "PRAGMA foreign_keys did not return ON.")
+             << endl;
+        sqlite3_finalize(foreignKeysStmt);
+        return false;
+    }
+    sqlite3_finalize(foreignKeysStmt);
+
     return checkAndMigrateSchema();
 }
 
@@ -530,24 +552,40 @@ bool InventoryService::recordPurchase(int productId, int supplierId, int quantit
         return false;
     }
 
+    auto rollbackWithError = [&](const string& operationError) {
+        errorMsg = operationError;
+        char* rollbackErr = nullptr;
+        int rollbackRc = sqlite3_exec(db, "ROLLBACK;", 0, 0, &rollbackErr);
+        if (rollbackRc != SQLITE_OK) {
+            errorMsg += string(" Rollback failed: ") +
+                        (rollbackErr ? rollbackErr : sqlite3_errmsg(db));
+        }
+        sqlite3_free(rollbackErr);
+    };
+
     double totalCost = quantity * purchasePrice;
     string sqlPurchase = "INSERT INTO purchases (product_id, supplier_id, quantity, purchase_price, total_cost) VALUES (?, ?, ?, ?, ?);";
     sqlite3_stmt* stmt1;
     if (sqlite3_prepare_v2(db, sqlPurchase.c_str(), -1, &stmt1, nullptr) != SQLITE_OK) {
-        errorMsg = sqlite3_errmsg(db);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError(sqlite3_errmsg(db));
         return false;
     }
-    sqlite3_bind_int(stmt1, 1, productId);
-    sqlite3_bind_int(stmt1, 2, supplierId);
-    sqlite3_bind_int(stmt1, 3, quantity);
-    sqlite3_bind_double(stmt1, 4, purchasePrice);
-    sqlite3_bind_double(stmt1, 5, totalCost);
+    int bindRc = sqlite3_bind_int(stmt1, 1, productId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt1, 2, supplierId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt1, 3, quantity);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt1, 4, purchasePrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt1, 5, totalCost);
+    if (bindRc != SQLITE_OK) {
+        string operationError = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt1);
+        rollbackWithError(operationError);
+        return false;
+    }
 
     if (sqlite3_step(stmt1) != SQLITE_DONE) {
-        errorMsg = sqlite3_errmsg(db);
+        string operationError = sqlite3_errmsg(db);
         sqlite3_finalize(stmt1);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError(operationError);
         return false;
     }
     sqlite3_finalize(stmt1);
@@ -555,34 +593,39 @@ bool InventoryService::recordPurchase(int productId, int supplierId, int quantit
     string sqlUpdate = "UPDATE products SET stock_quantity = stock_quantity + ?, purchase_price = ?, supplier_id = ? WHERE product_id = ?;";
     sqlite3_stmt* stmt2;
     if (sqlite3_prepare_v2(db, sqlUpdate.c_str(), -1, &stmt2, nullptr) != SQLITE_OK) {
-        errorMsg = sqlite3_errmsg(db);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError(sqlite3_errmsg(db));
         return false;
     }
-    sqlite3_bind_int(stmt2, 1, quantity);
-    sqlite3_bind_double(stmt2, 2, purchasePrice);
-    sqlite3_bind_int(stmt2, 3, supplierId);
-    sqlite3_bind_int(stmt2, 4, productId);
+    bindRc = sqlite3_bind_int(stmt2, 1, quantity);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt2, 2, purchasePrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt2, 3, supplierId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt2, 4, productId);
+    if (bindRc != SQLITE_OK) {
+        string operationError = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt2);
+        rollbackWithError(operationError);
+        return false;
+    }
 
     if (sqlite3_step(stmt2) != SQLITE_DONE) {
-        errorMsg = sqlite3_errmsg(db);
+        string operationError = sqlite3_errmsg(db);
         sqlite3_finalize(stmt2);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError(operationError);
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
-        errorMsg = "Restock failed: Product ID does not exist.";
         sqlite3_finalize(stmt2);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError("Restock failed: Product ID does not exist.");
         return false;
     }
     sqlite3_finalize(stmt2);
 
     if (sqlite3_exec(db, "COMMIT;", 0, 0, &errMsg) != SQLITE_OK) {
-        errorMsg = string("Commit Failed: ") + (errMsg ? errMsg : "Unknown error");
+        string commitError = string("Commit Failed: ") +
+                             (errMsg ? errMsg : sqlite3_errmsg(db));
         sqlite3_free(errMsg);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, 0);
+        rollbackWithError(commitError);
         return false;
     }
 

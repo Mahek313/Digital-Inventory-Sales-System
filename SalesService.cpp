@@ -5,9 +5,13 @@
 
 using namespace std;
 
-SalesService::SalesService() {
+SalesService::SalesService() : db(nullptr) {
     if (!initDatabase()) {
         cerr << "[Error] SalesService failed to initialize database properly.\n";
+        if (db) {
+            sqlite3_close(db);
+            db = nullptr;
+        }
     }
 }
 
@@ -60,10 +64,23 @@ bool SalesService::initDatabase() {
     char* errMsg = nullptr;
     rc = sqlite3_exec(db, "PRAGMA foreign_keys = ON;", 0, 0, &errMsg);
     if (rc != SQLITE_OK) {
-        cerr << "[SQL Error] Failed to enable foreign keys: " << errMsg << endl;
+        cerr << "[SQL Error] Failed to enable foreign keys: "
+             << (errMsg ? errMsg : sqlite3_errmsg(db)) << endl;
         sqlite3_free(errMsg);
         return false;
     }
+
+    sqlite3_stmt* foreignKeysStmt = nullptr;
+    rc = sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &foreignKeysStmt, nullptr);
+    if (rc != SQLITE_OK || sqlite3_step(foreignKeysStmt) != SQLITE_ROW ||
+        sqlite3_column_int(foreignKeysStmt, 0) != 1) {
+        cerr << "[SQL Error] Failed to verify that foreign keys are enabled: "
+             << (rc != SQLITE_OK ? sqlite3_errmsg(db) : "PRAGMA foreign_keys did not return ON.")
+             << endl;
+        sqlite3_finalize(foreignKeysStmt);
+        return false;
+    }
+    sqlite3_finalize(foreignKeysStmt);
 
     // Blocker 2: Removed fallback products table creation. Reusing schema initialized by InventoryService.
 
@@ -127,6 +144,11 @@ bool SalesService::initDatabase() {
 }
 
 void SalesService::recordSale() {
+    if (!db) {
+        cout << "[Error] Sales database is not initialized.\n";
+        return;
+    }
+
     cout << "\n--- Record New Sale ---\n";
     int productId = getValidInt("Enter Product ID: ");
     int quantitySold = getValidInt("Enter Quantity Sold: ");
@@ -144,24 +166,41 @@ void SalesService::recordSale() {
         return;
     }
 
+    auto rollbackWithError = [&](const string& operationError) {
+        cout << "[Error] " << operationError << "\n";
+        char* rollbackErr = nullptr;
+        int rollbackRc = sqlite3_exec(db, "ROLLBACK;", 0, 0, &rollbackErr);
+        if (rollbackRc != SQLITE_OK) {
+            cout << "[Error] Transaction rollback failed: "
+                 << (rollbackErr ? rollbackErr : sqlite3_errmsg(db)) << "\n";
+        }
+        sqlite3_free(rollbackErr);
+    };
+
     // Blocker 1: Sales must use selling_price from actual Inventory schema, not price
     string checkSql = "SELECT product_name, selling_price, stock_quantity FROM products WHERE product_id = ?;";
     sqlite3_stmt* checkStmt = nullptr;
     rc = sqlite3_prepare_v2(db, checkSql.c_str(), -1, &checkStmt, nullptr);
     if (rc != SQLITE_OK) {
-        cout << "[Error] Failed to query product: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(string("Failed to query product: ") + sqlite3_errmsg(db));
         return;
     }
 
-    sqlite3_bind_int(checkStmt, 1, productId);
+    rc = sqlite3_bind_int(checkStmt, 1, productId);
+    if (rc != SQLITE_OK) {
+        string operationError = string("Failed to bind product query: ") + sqlite3_errmsg(db);
+        sqlite3_finalize(checkStmt);
+        rollbackWithError(operationError);
+        return;
+    }
 
     string productName = "";
     double sellingPrice = 0.0;
     int currentStock = 0;
     bool productFound = false;
 
-    if (sqlite3_step(checkStmt) == SQLITE_ROW) {
+    rc = sqlite3_step(checkStmt);
+    if (rc == SQLITE_ROW) {
         productFound = true;
         productName = reinterpret_cast<const char*>(sqlite3_column_text(checkStmt, 0));
         sellingPrice = sqlite3_column_double(checkStmt, 1);
@@ -169,15 +208,19 @@ void SalesService::recordSale() {
     }
     sqlite3_finalize(checkStmt);
 
+    if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+        rollbackWithError(string("Failed to query product: ") + sqlite3_errmsg(db));
+        return;
+    }
+
     if (!productFound) {
-        cout << "[Error] Product ID " << productId << " does not exist in inventory!\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError("Product ID " + to_string(productId) + " does not exist in inventory!");
         return;
     }
 
     if (currentStock < quantitySold) {
-        cout << "[Error] Insufficient stock! Available stock for '" << productName << "': " << currentStock << "\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError("Insufficient stock! Available stock for '" + productName + "': " +
+                          to_string(currentStock));
         return;
     }
 
@@ -187,26 +230,30 @@ void SalesService::recordSale() {
     sqlite3_stmt* updateStmt = nullptr;
     rc = sqlite3_prepare_v2(db, updateSql.c_str(), -1, &updateStmt, nullptr);
     if (rc != SQLITE_OK) {
-        cout << "[Error] Failed to prepare stock update statement: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(string("Failed to prepare stock update statement: ") + sqlite3_errmsg(db));
         return;
     }
 
-    sqlite3_bind_int(updateStmt, 1, quantitySold);
-    sqlite3_bind_int(updateStmt, 2, productId);
-    sqlite3_bind_int(updateStmt, 3, quantitySold);
+    rc = sqlite3_bind_int(updateStmt, 1, quantitySold);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(updateStmt, 2, productId);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(updateStmt, 3, quantitySold);
+    if (rc != SQLITE_OK) {
+        string operationError = string("Failed to bind stock update: ") + sqlite3_errmsg(db);
+        sqlite3_finalize(updateStmt);
+        rollbackWithError(operationError);
+        return;
+    }
 
     if (sqlite3_step(updateStmt) != SQLITE_DONE) {
-        cout << "[Error] Could not update product stock quantity.\n";
+        string operationError = string("Could not update product stock quantity: ") + sqlite3_errmsg(db);
         sqlite3_finalize(updateStmt);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(operationError);
         return;
     }
     sqlite3_finalize(updateStmt);
 
     if (sqlite3_changes(db) != 1) {
-        cout << "[Error] Stock update conflict or row mismatch. Rolling back transaction.\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError("Stock update conflict or row mismatch.");
         return;
     }
 
@@ -214,30 +261,36 @@ void SalesService::recordSale() {
     sqlite3_stmt* insertStmt = nullptr;
     rc = sqlite3_prepare_v2(db, insertSql.c_str(), -1, &insertStmt, nullptr);
     if (rc != SQLITE_OK) {
-        cout << "[Error] Failed to prepare insert statement: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(string("Failed to prepare insert statement: ") + sqlite3_errmsg(db));
         return;
     }
 
-    sqlite3_bind_int(insertStmt, 1, productId);
-    sqlite3_bind_text(insertStmt, 2, productName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(insertStmt, 3, quantitySold);
-    sqlite3_bind_double(insertStmt, 4, sellingPrice);
-    sqlite3_bind_double(insertStmt, 5, totalAmount);
+    rc = sqlite3_bind_int(insertStmt, 1, productId);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_text(insertStmt, 2, productName.c_str(), -1, SQLITE_TRANSIENT);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int(insertStmt, 3, quantitySold);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_double(insertStmt, 4, sellingPrice);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_double(insertStmt, 5, totalAmount);
+    if (rc != SQLITE_OK) {
+        string operationError = string("Failed to bind sale record: ") + sqlite3_errmsg(db);
+        sqlite3_finalize(insertStmt);
+        rollbackWithError(operationError);
+        return;
+    }
 
     if (sqlite3_step(insertStmt) != SQLITE_DONE) {
-        cout << "[Error] Could not insert sale record.\n";
+        string operationError = string("Could not insert sale record: ") + sqlite3_errmsg(db);
         sqlite3_finalize(insertStmt);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(operationError);
         return;
     }
     sqlite3_finalize(insertStmt);
 
     rc = sqlite3_exec(db, "COMMIT;", 0, 0, &errMsg);
     if (rc != SQLITE_OK) {
-        cout << "[Error] Transaction commit failed: " << errMsg << "\n";
+        string commitError = string("Transaction commit failed: ") +
+                             (errMsg ? errMsg : sqlite3_errmsg(db));
         sqlite3_free(errMsg);
-        sqlite3_exec(db, "ROLLBACK;", 0, 0, nullptr);
+        rollbackWithError(commitError);
         return;
     }
 
@@ -249,6 +302,11 @@ void SalesService::recordSale() {
 }
 
 void SalesService::viewSalesHistory() {
+    if (!db) {
+        cout << "[Error] Sales database is not initialized.\n";
+        return;
+    }
+
     vector<SaleItem> salesRecords;
     string sql = "SELECT s.sale_id, s.product_id, COALESCE(p.product_name, s.item_name, 'Unknown Product'), "
                  "s.quantity, s.price_per_unit, s.total_amount "
