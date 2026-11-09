@@ -11,6 +11,11 @@ struct Product {
     double purchasePrice;
     double sellingPrice;
     int stockQuantity;
+    int categoryId;
+    int supplierId;
+    int threshold;
+    int reorderQuantity;
+    std::string notes;
 };
 
 struct Category {
@@ -29,15 +34,30 @@ struct Supplier {
 struct Purchase {
     int purchaseId;
     int productId;
+    int supplierId;
     int quantity;
     double purchasePrice;
+    double totalCost;
     std::string timestamp;
+    std::string productName;
+    std::string supplierName;
+};
+
+struct InventorySummary {
+    int totalProducts;
+    int totalItems;
+    double totalPurchaseValue;
+    double totalRetailValue;
+    int lowStockCount;
+    int outOfStockCount;
 };
 
 class InventoryService {
 private:
     sqlite3* db;
     bool createTables();
+    bool checkAndMigrateSchema();
+    bool columnExists(const std::string& tableName, const std::string& columnName);
 
 public:
     InventoryService();
@@ -54,21 +74,21 @@ public:
     bool getProductById(int productId, Product& product);
     bool viewInventory();
 
-    // Categories Management
+    // Category Management
     bool addCategory(const std::string& categoryName, std::string& errorMsg);
     bool viewCategories(std::vector<Category>& categories);
 
-    // Suppliers Management
+    // Supplier Management
     bool addSupplier(const std::string& supplierName, const std::string& phone, const std::string& email, const std::string& address, std::string& errorMsg);
     bool viewSuppliers(std::vector<Supplier>& suppliers);
 
-    // Purchases / Restock Workflow (Transactional with strict error checking)
-    bool recordPurchase(int productId, int quantity, double purchasePrice, std::string& errorMsg);
+    // Purchases / Restock Workflow (Transactional with migration support)
+    bool recordPurchase(int productId, int supplierId, int quantity, double purchasePrice, std::string& errorMsg);
     bool viewPurchaseHistory();
 
-    // Reports & Summary
-    bool getInventorySummary();
-    bool filterStock(int maxStock);
+    // Summary & Filtering Reports
+    bool getInventorySummary(InventorySummary& summary);
+    bool filterStock(int maxStock, bool lowStockOnly = false);
 };
 
 #endif
