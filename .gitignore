@@ -1,11 +1,7 @@
 inventory.db
-<<<<<<< HEAD
 inventory*
 *.exe
 *.o
-=======
 inventory.exe
 sales.exe
-*.o
 *.obj
->>>>>>> origin/inventory-module
