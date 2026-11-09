@@ -42,10 +42,20 @@ bool InventoryService::columnExists(const string& tableName, const string& colum
     return exists;
 }
 
-bool InventoryService::checkAndMigrateSchema() {
+bool InventoryService::executeMigrationStep(const string& sql, string& errorMsg) {
     char* errMsg = nullptr;
+    int rc = sqlite3_exec(db, sql.c_str(), 0, 0, &errMsg);
+    if (rc != SQLITE_OK) {
+        errorMsg = errMsg ? errMsg : "Unknown SQLite migration error";
+        sqlite3_free(errMsg);
+        return false;
+    }
+    return true;
+}
 
-    // 1. Create base tables if they don't exist
+bool InventoryService::checkAndMigrateSchema() {
+    string err;
+
     string sqlProducts = "CREATE TABLE IF NOT EXISTS products ("
                          "product_id INTEGER PRIMARY KEY AUTOINCREMENT, "
                          "product_name TEXT NOT NULL, "
@@ -79,40 +89,31 @@ bool InventoryService::checkAndMigrateSchema() {
                           "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, "
                           "notes TEXT);";
 
-    sqlite3_exec(db, sqlProducts.c_str(), 0, 0, &errMsg);
-    sqlite3_exec(db, sqlCategories.c_str(), 0, 0, &errMsg);
-    sqlite3_exec(db, sqlSuppliers.c_str(), 0, 0, &errMsg);
-    sqlite3_exec(db, sqlPurchases.c_str(), 0, 0, &errMsg);
-
-    // 2. Safe Schema Migration (checks and adds columns if upgrading older local DBs)
-    if (!columnExists("products", "purchase_price")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN purchase_price REAL DEFAULT 0.0;", 0, 0, 0);
-    }
-    if (!columnExists("products", "category_id")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN category_id INTEGER DEFAULT 0;", 0, 0, 0);
-    }
-    if (!columnExists("products", "supplier_id")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN supplier_id INTEGER DEFAULT 0;", 0, 0, 0);
-    }
-    if (!columnExists("products", "threshold")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN threshold INTEGER DEFAULT 5;", 0, 0, 0);
-    }
-    if (!columnExists("products", "reorder_quantity")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN reorder_quantity INTEGER DEFAULT 10;", 0, 0, 0);
-    }
-    if (!columnExists("products", "notes")) {
-        sqlite3_exec(db, "ALTER TABLE products ADD COLUMN notes TEXT;", 0, 0, 0);
+    if (!executeMigrationStep(sqlProducts, err) ||
+        !executeMigrationStep(sqlCategories, err) ||
+        !executeMigrationStep(sqlSuppliers, err) ||
+        !executeMigrationStep(sqlPurchases, err)) {
+        cerr << "[Fatal Error] Base table creation failed: " << err << endl;
+        return false;
     }
 
-    if (!columnExists("purchases", "supplier_id")) {
-        sqlite3_exec(db, "ALTER TABLE purchases ADD COLUMN supplier_id INTEGER DEFAULT 0;", 0, 0, 0);
-    }
-    if (!columnExists("purchases", "total_cost")) {
-        sqlite3_exec(db, "ALTER TABLE purchases ADD COLUMN total_cost REAL DEFAULT 0.0;", 0, 0, 0);
-    }
-    if (!columnExists("purchases", "notes")) {
-        sqlite3_exec(db, "ALTER TABLE purchases ADD COLUMN notes TEXT;", 0, 0, 0);
-    }
+    // Inspect & Alter Products Table
+    if (!columnExists("products", "purchase_price") && !executeMigrationStep("ALTER TABLE products ADD COLUMN purchase_price REAL DEFAULT 0.0;", err)) return false;
+    if (!columnExists("products", "category_id") && !executeMigrationStep("ALTER TABLE products ADD COLUMN category_id INTEGER DEFAULT 0;", err)) return false;
+    if (!columnExists("products", "supplier_id") && !executeMigrationStep("ALTER TABLE products ADD COLUMN supplier_id INTEGER DEFAULT 0;", err)) return false;
+    if (!columnExists("products", "threshold") && !executeMigrationStep("ALTER TABLE products ADD COLUMN threshold INTEGER DEFAULT 5;", err)) return false;
+    if (!columnExists("products", "reorder_quantity") && !executeMigrationStep("ALTER TABLE products ADD COLUMN reorder_quantity INTEGER DEFAULT 10;", err)) return false;
+    if (!columnExists("products", "notes") && !executeMigrationStep("ALTER TABLE products ADD COLUMN notes TEXT;", err)) return false;
+
+    // Inspect & Alter Purchases Table
+    if (!columnExists("purchases", "supplier_id") && !executeMigrationStep("ALTER TABLE purchases ADD COLUMN supplier_id INTEGER DEFAULT 0;", err)) return false;
+    if (!columnExists("purchases", "total_cost") && !executeMigrationStep("ALTER TABLE purchases ADD COLUMN total_cost REAL DEFAULT 0.0;", err)) return false;
+    if (!columnExists("purchases", "notes") && !executeMigrationStep("ALTER TABLE purchases ADD COLUMN notes TEXT;", err)) return false;
+
+    // Inspect & Alter Suppliers Table
+    if (!columnExists("suppliers", "phone") && !executeMigrationStep("ALTER TABLE suppliers ADD COLUMN phone TEXT;", err)) return false;
+    if (!columnExists("suppliers", "email") && !executeMigrationStep("ALTER TABLE suppliers ADD COLUMN email TEXT;", err)) return false;
+    if (!columnExists("suppliers", "address") && !executeMigrationStep("ALTER TABLE suppliers ADD COLUMN address TEXT;", err)) return false;
 
     return true;
 }
@@ -132,8 +133,8 @@ bool InventoryService::addProduct(const Product& product, string& errorMsg) {
     sqlite3_bind_int(stmt, 4, product.stockQuantity);
     sqlite3_bind_int(stmt, 5, product.categoryId);
     sqlite3_bind_int(stmt, 6, product.supplierId);
-    sqlite3_bind_int(stmt, 7, product.threshold);
-    sqlite3_bind_int(stmt, 8, product.reorderQuantity);
+    sqlite3_bind_int(stmt, 7, product.threshold > 0 ? product.threshold : 5);
+    sqlite3_bind_int(stmt, 8, product.reorderQuantity > 0 ? product.reorderQuantity : 10);
     sqlite3_bind_text(stmt, 9, product.notes.c_str(), -1, SQLITE_TRANSIENT);
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
@@ -221,7 +222,8 @@ bool InventoryService::searchProductByName(const string& name, vector<Product>& 
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         Product p;
         p.productId = sqlite3_column_int(stmt, 0);
-        p.productName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        const char* pName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        p.productName = pName ? pName : "";
         p.purchasePrice = sqlite3_column_double(stmt, 2);
         p.sellingPrice = sqlite3_column_double(stmt, 3);
         p.stockQuantity = sqlite3_column_int(stmt, 4);
@@ -247,7 +249,8 @@ bool InventoryService::getProductById(int productId, Product& product) {
     bool found = false;
     if (sqlite3_step(stmt) == SQLITE_ROW) {
         product.productId = sqlite3_column_int(stmt, 0);
-        product.productName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        const char* pName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        product.productName = pName ? pName : "";
         product.purchasePrice = sqlite3_column_double(stmt, 2);
         product.sellingPrice = sqlite3_column_double(stmt, 3);
         product.stockQuantity = sqlite3_column_int(stmt, 4);
@@ -273,8 +276,9 @@ bool InventoryService::viewInventory() {
     bool found = false;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         found = true;
+        const char* pName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
         cout << "ID: " << sqlite3_column_int(stmt, 0)
-             << " | Name: " << sqlite3_column_text(stmt, 1)
+             << " | Name: " << (pName ? pName : "N/A")
              << " | Buy: $" << sqlite3_column_double(stmt, 2)
              << " | Sell: $" << sqlite3_column_double(stmt, 3)
              << " | Stock: " << sqlite3_column_int(stmt, 4) << endl;
@@ -302,6 +306,53 @@ bool InventoryService::addCategory(const string& categoryName, string& errorMsg)
     return true;
 }
 
+bool InventoryService::updateCategory(int categoryId, const string& newCategoryName, string& errorMsg) {
+    string sql = "UPDATE categories SET category_name = ? WHERE category_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, newCategoryName.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, categoryId);
+
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_changes(db) == 0) {
+        errorMsg = "Category ID not found.";
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool InventoryService::deleteCategory(int categoryId, string& errorMsg) {
+    string sql = "DELETE FROM categories WHERE category_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        return false;
+    }
+    sqlite3_bind_int(stmt, 1, categoryId);
+
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_changes(db) == 0) {
+        errorMsg = "Category ID not found.";
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
 bool InventoryService::viewCategories(vector<Category>& categories) {
     string sql = "SELECT category_id, category_name FROM categories;";
     sqlite3_stmt* stmt;
@@ -311,7 +362,8 @@ bool InventoryService::viewCategories(vector<Category>& categories) {
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         Category c;
         c.categoryId = sqlite3_column_int(stmt, 0);
-        c.categoryName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        const char* cName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        c.categoryName = cName ? cName : "";
         categories.push_back(c);
     }
     sqlite3_finalize(stmt);
@@ -340,6 +392,84 @@ bool InventoryService::addSupplier(const string& supplierName, const string& pho
     return true;
 }
 
+bool InventoryService::updateSupplier(int supplierId, const Supplier& supplier, string& errorMsg) {
+    string sql = "UPDATE suppliers SET supplier_name = ?, phone = ?, email = ?, address = ? WHERE supplier_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        return false;
+    }
+
+    sqlite3_bind_text(stmt, 1, supplier.supplierName.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, supplier.phone.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 3, supplier.email.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 4, supplier.address.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 5, supplierId);
+
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_changes(db) == 0) {
+        errorMsg = "Supplier ID not found.";
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool InventoryService::deleteSupplier(int supplierId, string& errorMsg) {
+    string sql = "DELETE FROM suppliers WHERE supplier_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        return false;
+    }
+    sqlite3_bind_int(stmt, 1, supplierId);
+
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    if (sqlite3_changes(db) == 0) {
+        errorMsg = "Supplier ID not found.";
+        sqlite3_finalize(stmt);
+        return false;
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool InventoryService::searchSupplierByName(const string& name, vector<Supplier>& results) {
+    string sql = "SELECT supplier_id, supplier_name, phone, email, address FROM suppliers WHERE supplier_name LIKE ?;";
+    sqlite3_stmt* stmt;
+    string searchPattern = "%" + name + "%";
+
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_text(stmt, 1, searchPattern.c_str(), -1, SQLITE_TRANSIENT);
+
+    results.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Supplier s;
+        s.supplierId = sqlite3_column_int(stmt, 0);
+        const char* nameTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        const char* phoneTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        const char* emailTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        const char* addressTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+
+        s.supplierName = nameTxt ? nameTxt : "";
+        s.phone = phoneTxt ? phoneTxt : "";
+        s.email = emailTxt ? emailTxt : "";
+        s.address = addressTxt ? addressTxt : "";
+        results.push_back(s);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
 bool InventoryService::viewSuppliers(vector<Supplier>& suppliers) {
     string sql = "SELECT supplier_id, supplier_name, phone, email, address FROM suppliers;";
     sqlite3_stmt* stmt;
@@ -349,17 +479,49 @@ bool InventoryService::viewSuppliers(vector<Supplier>& suppliers) {
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         Supplier s;
         s.supplierId = sqlite3_column_int(stmt, 0);
-        s.supplierName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-        s.phone = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-        s.email = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
-        s.address = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+        const char* nameTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+        const char* phoneTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        const char* emailTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+        const char* addressTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+
+        s.supplierName = nameTxt ? nameTxt : "";
+        s.phone = phoneTxt ? phoneTxt : "";
+        s.email = emailTxt ? emailTxt : "";
+        s.address = addressTxt ? addressTxt : "";
         suppliers.push_back(s);
     }
     sqlite3_finalize(stmt);
     return true;
 }
 
+bool InventoryService::recordPurchase(int productId, int quantity, double purchasePrice, string& errorMsg) {
+    return recordPurchase(productId, 0, quantity, purchasePrice, errorMsg);
+}
+
 bool InventoryService::recordPurchase(int productId, int supplierId, int quantity, double purchasePrice, string& errorMsg) {
+    if (quantity <= 0) {
+        errorMsg = "Restock quantity must be greater than 0.";
+        return false;
+    }
+    if (purchasePrice < 0) {
+        errorMsg = "Purchase price cannot be negative.";
+        return false;
+    }
+
+    if (supplierId > 0) {
+        string checkSup = "SELECT 1 FROM suppliers WHERE supplier_id = ?;";
+        sqlite3_stmt* supStmt;
+        if (sqlite3_prepare_v2(db, checkSup.c_str(), -1, &supStmt, nullptr) == SQLITE_OK) {
+            sqlite3_bind_int(supStmt, 1, supplierId);
+            bool exists = (sqlite3_step(supStmt) == SQLITE_ROW);
+            sqlite3_finalize(supStmt);
+            if (!exists) {
+                errorMsg = "Invalid Supplier ID: Supplier does not exist.";
+                return false;
+            }
+        }
+    }
+
     char* errMsg = nullptr;
 
     if (sqlite3_exec(db, "BEGIN TRANSACTION;", 0, 0, &errMsg) != SQLITE_OK) {
@@ -439,19 +601,93 @@ bool InventoryService::viewPurchaseHistory() {
     bool found = false;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         found = true;
+        const char* prodName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
         const char* supName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+        const char* timeTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 6));
+
         cout << "Purchase ID: " << sqlite3_column_int(stmt, 0)
-             << " | Product: " << sqlite3_column_text(stmt, 1)
+             << " | Product: " << (prodName ? prodName : "N/A")
              << " | Supplier: " << (supName ? supName : "N/A")
              << " | Qty: " << sqlite3_column_int(stmt, 3)
              << " | Unit Price: $" << sqlite3_column_double(stmt, 4)
              << " | Total: $" << sqlite3_column_double(stmt, 5)
-             << " | Time: " << sqlite3_column_text(stmt, 6) << endl;
+             << " | Time: " << (timeTxt ? timeTxt : "N/A") << endl;
     }
     if (!found) cout << "No purchase history recorded.\n";
     cout << "--------------------------------\n";
     sqlite3_finalize(stmt);
     return true;
+}
+
+bool InventoryService::getPurchasesByProductId(int productId, vector<Purchase>& purchases) {
+    string sql = "SELECT p.purchase_id, p.product_id, p.supplier_id, p.quantity, p.purchase_price, p.total_cost, p.timestamp, pr.product_name, s.supplier_name "
+                 "FROM purchases p "
+                 "LEFT JOIN products pr ON p.product_id = pr.product_id "
+                 "LEFT JOIN suppliers s ON p.supplier_id = s.supplier_id "
+                 "WHERE p.product_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int(stmt, 1, productId);
+
+    purchases.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Purchase pc;
+        pc.purchaseId = sqlite3_column_int(stmt, 0);
+        pc.productId = sqlite3_column_int(stmt, 1);
+        pc.supplierId = sqlite3_column_int(stmt, 2);
+        pc.quantity = sqlite3_column_int(stmt, 3);
+        pc.purchasePrice = sqlite3_column_double(stmt, 4);
+        pc.totalCost = sqlite3_column_double(stmt, 5);
+
+        const char* timeTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 6));
+        const char* prodName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 7));
+        const char* supName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 8));
+
+        pc.timestamp = timeTxt ? timeTxt : "";
+        pc.productName = prodName ? prodName : "";
+        pc.supplierName = supName ? supName : "";
+        purchases.push_back(pc);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool InventoryService::getPurchasesBySupplierId(int supplierId, vector<Purchase>& purchases) {
+    string sql = "SELECT p.purchase_id, p.product_id, p.supplier_id, p.quantity, p.purchase_price, p.total_cost, p.timestamp, pr.product_name, s.supplier_name "
+                 "FROM purchases p "
+                 "LEFT JOIN products pr ON p.product_id = pr.product_id "
+                 "LEFT JOIN suppliers s ON p.supplier_id = s.supplier_id "
+                 "WHERE p.supplier_id = ?;";
+    sqlite3_stmt* stmt;
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) return false;
+    sqlite3_bind_int(stmt, 1, supplierId);
+
+    purchases.clear();
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        Purchase pc;
+        pc.purchaseId = sqlite3_column_int(stmt, 0);
+        pc.productId = sqlite3_column_int(stmt, 1);
+        pc.supplierId = sqlite3_column_int(stmt, 2);
+        pc.quantity = sqlite3_column_int(stmt, 3);
+        pc.purchasePrice = sqlite3_column_double(stmt, 4);
+        pc.totalCost = sqlite3_column_double(stmt, 5);
+
+        const char* timeTxt = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 6));
+        const char* prodName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 7));
+        const char* supName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 8));
+
+        pc.timestamp = timeTxt ? timeTxt : "";
+        pc.productName = prodName ? prodName : "";
+        pc.supplierName = supName ? supName : "";
+        purchases.push_back(pc);
+    }
+    sqlite3_finalize(stmt);
+    return true;
+}
+
+bool InventoryService::getInventorySummary() {
+    InventorySummary summary;
+    return getInventorySummary(summary);
 }
 
 bool InventoryService::getInventorySummary(InventorySummary& summary) {
@@ -500,8 +736,9 @@ bool InventoryService::filterStock(int maxStock, bool lowStockOnly) {
     bool found = false;
     while (sqlite3_step(stmt) == SQLITE_ROW) {
         found = true;
+        const char* pName = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
         cout << "ID: " << sqlite3_column_int(stmt, 0)
-             << " | Name: " << sqlite3_column_text(stmt, 1)
+             << " | Name: " << (pName ? pName : "N/A")
              << " | Stock: " << sqlite3_column_int(stmt, 2)
              << " | Threshold: " << sqlite3_column_int(stmt, 3) << endl;
     }

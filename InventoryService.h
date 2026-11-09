@@ -58,6 +58,7 @@ private:
     bool createTables();
     bool checkAndMigrateSchema();
     bool columnExists(const std::string& tableName, const std::string& columnName);
+    bool executeMigrationStep(const std::string& sql, std::string& errorMsg);
 
 public:
     InventoryService();
@@ -76,17 +77,26 @@ public:
 
     // Category Management
     bool addCategory(const std::string& categoryName, std::string& errorMsg);
+    bool updateCategory(int categoryId, const std::string& newCategoryName, std::string& errorMsg);
+    bool deleteCategory(int categoryId, std::string& errorMsg);
     bool viewCategories(std::vector<Category>& categories);
 
     // Supplier Management
     bool addSupplier(const std::string& supplierName, const std::string& phone, const std::string& email, const std::string& address, std::string& errorMsg);
+    bool updateSupplier(int supplierId, const Supplier& supplier, std::string& errorMsg);
+    bool deleteSupplier(int supplierId, std::string& errorMsg);
+    bool searchSupplierByName(const std::string& name, std::vector<Supplier>& results);
     bool viewSuppliers(std::vector<Supplier>& suppliers);
 
-    // Purchases / Restock Workflow (Transactional with migration support)
+    // Purchases / Restock Workflow (Validation & Overloads)
+    bool recordPurchase(int productId, int quantity, double purchasePrice, std::string& errorMsg);
     bool recordPurchase(int productId, int supplierId, int quantity, double purchasePrice, std::string& errorMsg);
     bool viewPurchaseHistory();
+    bool getPurchasesByProductId(int productId, std::vector<Purchase>& purchases);
+    bool getPurchasesBySupplierId(int supplierId, std::vector<Purchase>& purchases);
 
-    // Summary & Filtering Reports
+    // Summary & Filtering Reports (Overloaded for Compatibility)
+    bool getInventorySummary();
     bool getInventorySummary(InventorySummary& summary);
     bool filterStock(int maxStock, bool lowStockOnly = false);
 };
