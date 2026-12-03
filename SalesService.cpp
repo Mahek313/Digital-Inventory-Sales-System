@@ -55,10 +55,10 @@ double SalesService::getValidDouble(const string& prompt) {
 
 // Blocker 5: Returns bool and handles/returns initialization and migration errors
 bool SalesService::initDatabase() {
-    return initDatabase("inventory.db");
+    return initDatabaseWithFilename("inventory.db");
 }
 
-bool SalesService::initDatabase(const string& filename) {
+bool SalesService::initDatabaseWithFilename(const string& filename) {
     int rc = sqlite3_open(filename.c_str(), &db);
     if (rc) {
         cerr << "[Error] Can't open database: " << sqlite3_errmsg(db) << endl;
@@ -189,7 +189,7 @@ void SalesService::recordSale() {
                      << sqlite3_errstr(closeRc) << "\n";
             } else if (filename.empty()) {
                 cout << "[Error] Sales connection was discarded and cannot be reopened automatically.\n";
-            } else if (initDatabase(filename)) {
+            } else if (initDatabaseWithFilename(filename)) {
                 cout << "[Info] Sales connection reopened; the failed transaction was discarded.\n";
             } else {
                 if (db) {
