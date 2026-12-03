@@ -17,6 +17,7 @@ struct SaleItem {
 class SalesService {
 private:
     sqlite3* db;
+    bool initDatabase(const std::string& filename);
     int getValidInt(const std::string& prompt);
     double getValidDouble(const std::string& prompt);
 
