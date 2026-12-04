@@ -2,9 +2,93 @@
 #include "InventoryService.h"
 #include <iostream>
 #include <cmath>
+#include <climits>
 #include <cstdlib>
 
 using namespace std;
+
+namespace {
+
+bool handleBindFailure(
+    sqlite3* db,
+    sqlite3_stmt* stmt,
+    int bindRc,
+    const string& operation,
+    string* errorMsg = nullptr
+) {
+    if (bindRc == SQLITE_OK) {
+        return false;
+    }
+
+    string error = operation + ": " + sqlite3_errmsg(db);
+    int finalizeRc = sqlite3_finalize(stmt);
+    if (finalizeRc != SQLITE_OK) {
+        error += string("; statement finalization failed: ") +
+                 sqlite3_errmsg(db);
+    }
+
+    if (errorMsg) {
+        *errorMsg = error;
+    } else {
+        cerr << "[SQL Error] " << error << endl;
+    }
+    return true;
+}
+
+bool handleFinalizeFailure(
+    sqlite3* db,
+    sqlite3_stmt* stmt,
+    const string& operation,
+    string* errorMsg = nullptr
+) {
+    int finalizeRc = sqlite3_finalize(stmt);
+    if (finalizeRc == SQLITE_OK) {
+        return false;
+    }
+
+    string error = operation + ": " + sqlite3_errmsg(db);
+    if (errorMsg) {
+        *errorMsg = error;
+    } else {
+        cerr << "[SQL Error] " << error << endl;
+    }
+    return true;
+}
+
+bool finishReadStatement(
+    sqlite3* db,
+    sqlite3_stmt* stmt,
+    int stepRc,
+    const string& operation
+) {
+    string stepError;
+    if (stepRc != SQLITE_DONE) {
+        stepError = sqlite3_errmsg(db);
+    }
+
+    int finalizeRc = sqlite3_finalize(stmt);
+    if (stepRc != SQLITE_DONE) {
+        cerr << "[SQL Error] " << operation << " failed: "
+             << stepError << endl;
+        if (finalizeRc != SQLITE_OK) {
+            cerr << "[SQL Error] " << operation
+                 << " statement finalization failed: "
+                 << sqlite3_errmsg(db) << endl;
+        }
+        return false;
+    }
+
+    if (finalizeRc != SQLITE_OK) {
+        cerr << "[SQL Error] " << operation
+             << " statement finalization failed: "
+             << sqlite3_errmsg(db) << endl;
+        return false;
+    }
+
+    return true;
+}
+
+}
 
 InventoryService::InventoryService() : db(nullptr) {
     if (!open("inventory.db")) {
@@ -15,7 +99,12 @@ InventoryService::InventoryService() : db(nullptr) {
 
 InventoryService::~InventoryService() {
     if (db) {
-        sqlite3_close(db);
+        int closeRc = sqlite3_close_v2(db);
+        if (closeRc != SQLITE_OK) {
+            cerr << "[SQL Error] Failed to close inventory database: "
+                 << sqlite3_errstr(closeRc) << endl;
+        }
+        db = nullptr;
     }
 }
 
@@ -65,7 +154,13 @@ bool InventoryService::open(const string& filename) {
     rc = sqlite3_prepare_v2(db, "PRAGMA foreign_keys;", -1, &foreignKeysStmt, nullptr);
     if (rc != SQLITE_OK) {
         string error = sqlite3_errmsg(db);
-        sqlite3_finalize(foreignKeysStmt);
+        if (foreignKeysStmt) {
+            int finalizeRc = sqlite3_finalize(foreignKeysStmt);
+            if (finalizeRc != SQLITE_OK) {
+                error += string("; statement finalization failed: ") +
+                         sqlite3_errmsg(db);
+            }
+        }
         cerr << "[SQL Error] Failed to verify that foreign keys are enabled: "
              << error << endl;
         closeDatabase();
@@ -96,27 +191,54 @@ bool InventoryService::open(const string& filename) {
 
 bool InventoryService::columnExists(
     const string& tableName,
-    const string& columnName
+    const string& columnName,
+    bool& exists,
+    string& errorMsg
 ) {
+    errorMsg.clear();
     string query = "PRAGMA table_info(" + tableName + ");";
     sqlite3_stmt* stmt = nullptr;
-    bool exists = false;
+    exists = false;
 
-    if (sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            const char* colName =
-                reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
-
-            if (colName && columnName == colName) {
-                exists = true;
-                break;
+    int rc = sqlite3_prepare_v2(db, query.c_str(), -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        if (stmt) {
+            int finalizeRc = sqlite3_finalize(stmt);
+            if (finalizeRc != SQLITE_OK) {
+                errorMsg += string("; statement finalization failed: ") +
+                            sqlite3_errmsg(db);
             }
         }
-
-        sqlite3_finalize(stmt);
+        return false;
     }
 
-    return exists;
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const char* colName =
+            reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+
+        if (colName && columnName == colName) {
+            exists = true;
+        }
+    }
+
+    if (rc != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        int finalizeRc = sqlite3_finalize(stmt);
+        if (finalizeRc != SQLITE_OK) {
+            errorMsg += string("; statement finalization failed: ") +
+                        sqlite3_errmsg(db);
+        }
+        return false;
+    }
+
+    int finalizeRc = sqlite3_finalize(stmt);
+    if (finalizeRc != SQLITE_OK) {
+        errorMsg = sqlite3_errmsg(db);
+        return false;
+    }
+
+    return true;
 }
 
 bool InventoryService::executeMigrationStep(
@@ -137,265 +259,277 @@ bool InventoryService::executeMigrationStep(
 }
 
 bool InventoryService::checkAndMigrateSchema() {
-    string err;
-
-    // 1. Create tables if they do not exist
-
-    string sqlProducts =
-        "CREATE TABLE IF NOT EXISTS products ("
-        "product_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "product_name TEXT NOT NULL, "
-        "purchase_price REAL DEFAULT 0.0, "
-        "selling_price REAL NOT NULL, "
-        "stock_quantity INTEGER NOT NULL DEFAULT 0, "
-        "category_id INTEGER DEFAULT 0, "
-        "supplier_id INTEGER DEFAULT 0, "
-        "threshold INTEGER DEFAULT 5, "
-        "reorder_quantity INTEGER DEFAULT 10, "
-        "notes TEXT);";
-
-    string sqlCategories =
-        "CREATE TABLE IF NOT EXISTS categories ("
-        "category_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "category_name TEXT NOT NULL);";
-
-    string sqlSuppliers =
-        "CREATE TABLE IF NOT EXISTS suppliers ("
-        "supplier_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "supplier_name TEXT NOT NULL, "
-        "phone TEXT, "
-        "email TEXT, "
-        "address TEXT);";
-
-    string sqlPurchases =
-        "CREATE TABLE IF NOT EXISTS purchases ("
-        "purchase_id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "product_id INTEGER NOT NULL, "
-        "supplier_id INTEGER DEFAULT 0, "
-        "quantity INTEGER NOT NULL, "
-        "purchase_price REAL NOT NULL, "
-        "total_cost REAL DEFAULT 0.0, "
-        "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, "
-        "notes TEXT);";
-
-    if (!executeMigrationStep(sqlProducts, err) ||
-        !executeMigrationStep(sqlCategories, err) ||
-        !executeMigrationStep(sqlSuppliers, err) ||
-        !executeMigrationStep(sqlPurchases, err)) {
-        cerr << "[Migration Error] Table creation failed: "
-             << err << endl;
+    char* beginError = nullptr;
+    int rc = sqlite3_exec(db, "BEGIN IMMEDIATE;", nullptr, nullptr, &beginError);
+    if (rc != SQLITE_OK) {
+        cerr << "[Migration Error] Failed to begin migration transaction: "
+             << (beginError ? beginError : sqlite3_errmsg(db)) << endl;
+        sqlite3_free(beginError);
         return false;
     }
 
-    // 2. Check which legacy columns exist
-
-    bool hasDescription =
-        columnExists("products", "description");
-
-    bool hasLowStockThreshold =
-        columnExists("products", "low_stock_threshold");
-
-    bool needsNotes =
-        !columnExists("products", "notes");
-
-    bool needsThreshold =
-        !columnExists("products", "threshold");
-
-    bool hasTotalAmount =
-        columnExists("purchases", "total_amount");
-
-    bool hasPurchaseDate =
-        columnExists("purchases", "purchase_date");
-
-    bool needsTotalCost =
-        !columnExists("purchases", "total_cost");
-
-    bool needsTimestamp =
-        !columnExists("purchases", "timestamp");
-
-    // 3. Migrate Products table
-
-    if (!columnExists("products", "purchase_price") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN purchase_price REAL DEFAULT 0.0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
+    auto rollbackMigration = [&]() {
+        char* rollbackError = nullptr;
+        int rollbackRc =
+            sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, &rollbackError);
+        if (rollbackRc != SQLITE_OK) {
+            cerr << "[Migration Error] Failed to roll back migration: "
+                 << (rollbackError ? rollbackError : sqlite3_errmsg(db))
+                 << endl;
+        }
+        sqlite3_free(rollbackError);
         return false;
-    }
+    };
 
-    if (!columnExists("products", "selling_price") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN selling_price REAL DEFAULT 0.0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+    bool migrationSucceeded = [&]() {
+        string err;
 
-    if (!columnExists("products", "stock_quantity") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN stock_quantity INTEGER DEFAULT 0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+        string sqlProducts =
+            "CREATE TABLE IF NOT EXISTS products ("
+            "product_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "product_name TEXT NOT NULL, "
+            "purchase_price REAL DEFAULT 0.0, "
+            "selling_price REAL NOT NULL, "
+            "stock_quantity INTEGER NOT NULL DEFAULT 0, "
+            "category_id INTEGER DEFAULT 0, "
+            "supplier_id INTEGER DEFAULT 0, "
+            "threshold INTEGER DEFAULT 5, "
+            "reorder_quantity INTEGER DEFAULT 10, "
+            "notes TEXT);";
 
-    if (!columnExists("products", "category_id") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN category_id INTEGER DEFAULT 0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+        string sqlCategories =
+            "CREATE TABLE IF NOT EXISTS categories ("
+            "category_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "category_name TEXT NOT NULL);";
 
-    if (!columnExists("products", "supplier_id") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN supplier_id INTEGER DEFAULT 0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+        string sqlSuppliers =
+            "CREATE TABLE IF NOT EXISTS suppliers ("
+            "supplier_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "supplier_name TEXT NOT NULL, "
+            "phone TEXT, "
+            "email TEXT, "
+            "address TEXT);";
 
-    if (needsThreshold &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN threshold INTEGER DEFAULT 5;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+        string sqlPurchases =
+            "CREATE TABLE IF NOT EXISTS purchases ("
+            "purchase_id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "product_id INTEGER NOT NULL, "
+            "supplier_id INTEGER DEFAULT 0, "
+            "quantity INTEGER NOT NULL, "
+            "purchase_price REAL NOT NULL, "
+            "total_cost REAL DEFAULT 0.0, "
+            "timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, "
+            "notes TEXT);";
 
-    if (!columnExists("products", "reorder_quantity") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN reorder_quantity INTEGER DEFAULT 10;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (needsNotes &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN notes TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    // 4. Backfill legacy Products data
-
-    if (needsNotes && hasDescription) {
-        if (!executeMigrationStep(
-            "UPDATE products SET notes = description;",
-            err)) {
-            cerr << "[Migration Error] " << err << endl;
+        if (!executeMigrationStep(sqlProducts, err) ||
+            !executeMigrationStep(sqlCategories, err) ||
+            !executeMigrationStep(sqlSuppliers, err) ||
+            !executeMigrationStep(sqlPurchases, err)) {
+            cerr << "[Migration Error] Table creation failed: " << err << endl;
             return false;
         }
-    }
 
-    if (needsThreshold && hasLowStockThreshold) {
-        if (!executeMigrationStep(
-            "UPDATE products SET threshold = low_stock_threshold;",
-            err)) {
-            cerr << "[Migration Error] " << err << endl;
+        auto inspectColumn = [&](const string& table, const string& column,
+                                 bool& exists) {
+            if (!columnExists(table, column, exists, err)) {
+                cerr << "[Migration Error] Failed to inspect " << table << "."
+                     << column << ": " << err << endl;
+                return false;
+            }
+            return true;
+        };
+
+        bool hasDescription = false;
+        bool hasLowStockThreshold = false;
+        bool hasNotes = false;
+        bool hasThreshold = false;
+        bool hasPurchasePrice = false;
+        bool hasSellingPrice = false;
+        bool hasStockQuantity = false;
+        bool hasCategoryId = false;
+        bool hasProductSupplierId = false;
+        bool hasReorderQuantity = false;
+        bool hasCreatedAt = false;
+        bool hasUpdatedAt = false;
+        bool hasTotalAmount = false;
+        bool hasPurchaseDate = false;
+        bool hasPurchaseSupplierId = false;
+        bool hasTotalCost = false;
+        bool hasTimestamp = false;
+        bool hasPurchaseNotes = false;
+        bool hasSupplierPhone = false;
+        bool hasSupplierEmail = false;
+        bool hasSupplierAddress = false;
+
+        if (!inspectColumn("products", "description", hasDescription) ||
+            !inspectColumn("products", "low_stock_threshold", hasLowStockThreshold) ||
+            !inspectColumn("products", "notes", hasNotes) ||
+            !inspectColumn("products", "threshold", hasThreshold) ||
+            !inspectColumn("products", "purchase_price", hasPurchasePrice) ||
+            !inspectColumn("products", "selling_price", hasSellingPrice) ||
+            !inspectColumn("products", "stock_quantity", hasStockQuantity) ||
+            !inspectColumn("products", "category_id", hasCategoryId) ||
+            !inspectColumn("products", "supplier_id", hasProductSupplierId) ||
+            !inspectColumn("products", "reorder_quantity", hasReorderQuantity) ||
+            !inspectColumn("products", "created_at", hasCreatedAt) ||
+            !inspectColumn("products", "updated_at", hasUpdatedAt) ||
+            !inspectColumn("purchases", "total_amount", hasTotalAmount) ||
+            !inspectColumn("purchases", "purchase_date", hasPurchaseDate) ||
+            !inspectColumn("purchases", "supplier_id", hasPurchaseSupplierId) ||
+            !inspectColumn("purchases", "total_cost", hasTotalCost) ||
+            !inspectColumn("purchases", "timestamp", hasTimestamp) ||
+            !inspectColumn("purchases", "notes", hasPurchaseNotes) ||
+            !inspectColumn("suppliers", "phone", hasSupplierPhone) ||
+            !inspectColumn("suppliers", "email", hasSupplierEmail) ||
+            !inspectColumn("suppliers", "address", hasSupplierAddress)) {
             return false;
         }
-    }
 
-    // Preserve legacy product timestamps
+        bool needsNotes = !hasNotes;
+        bool needsThreshold = !hasThreshold;
+        bool needsTotalCost = !hasTotalCost;
+        bool needsTimestamp = !hasTimestamp;
 
-    if (!columnExists("products", "created_at") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN created_at TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (!columnExists("products", "updated_at") &&
-        !executeMigrationStep(
-            "ALTER TABLE products ADD COLUMN updated_at TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    // 5. Migrate Purchases table
-
-    if (!columnExists("purchases", "supplier_id") &&
-        !executeMigrationStep(
-            "ALTER TABLE purchases ADD COLUMN supplier_id INTEGER DEFAULT 0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (needsTotalCost &&
-        !executeMigrationStep(
-            "ALTER TABLE purchases ADD COLUMN total_cost REAL DEFAULT 0.0;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (needsTimestamp &&
-        !executeMigrationStep(
-            "ALTER TABLE purchases ADD COLUMN timestamp DATETIME;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (!columnExists("purchases", "notes") &&
-        !executeMigrationStep(
-            "ALTER TABLE purchases ADD COLUMN notes TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    // 6. Backfill legacy Purchases data
-
-    if (needsTotalCost && hasTotalAmount) {
-        if (!executeMigrationStep(
-            "UPDATE purchases SET total_cost = total_amount;",
-            err)) {
-            cerr << "[Migration Error] " << err << endl;
+        if ((!hasPurchasePrice &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN purchase_price REAL DEFAULT 0.0;",
+                 err)) ||
+            (!hasSellingPrice &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN selling_price REAL DEFAULT 0.0;",
+                 err)) ||
+            (!hasStockQuantity &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN stock_quantity INTEGER DEFAULT 0;",
+                 err)) ||
+            (!hasCategoryId &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN category_id INTEGER DEFAULT 0;",
+                 err)) ||
+            (!hasProductSupplierId &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN supplier_id INTEGER DEFAULT 0;",
+                 err)) ||
+            (needsThreshold &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN threshold INTEGER DEFAULT 5;",
+                 err)) ||
+            (!hasReorderQuantity &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN reorder_quantity INTEGER DEFAULT 10;",
+                 err)) ||
+            (needsNotes &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN notes TEXT;",
+                 err))) {
+            cerr << "[Migration Error] Product schema update failed: "
+                 << err << endl;
             return false;
         }
-    }
 
-    if (needsTimestamp && hasPurchaseDate) {
-        if (!executeMigrationStep(
-            "UPDATE purchases SET timestamp = purchase_date;",
-            err)) {
-            cerr << "[Migration Error] " << err << endl;
+        if (needsNotes && hasDescription &&
+            !executeMigrationStep(
+                "UPDATE products SET notes = description;",
+                err)) {
+            cerr << "[Migration Error] Product notes backfill failed: "
+                 << err << endl;
             return false;
         }
+
+        if (needsThreshold && hasLowStockThreshold &&
+            !executeMigrationStep(
+                "UPDATE products SET threshold = low_stock_threshold;",
+                err)) {
+            cerr << "[Migration Error] Product threshold backfill failed: "
+                 << err << endl;
+            return false;
+        }
+
+        if ((!hasCreatedAt &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN created_at TEXT;",
+                 err)) ||
+            (!hasUpdatedAt &&
+             !executeMigrationStep(
+                 "ALTER TABLE products ADD COLUMN updated_at TEXT;",
+                 err))) {
+            cerr << "[Migration Error] Product timestamp schema update failed: "
+                 << err << endl;
+            return false;
+        }
+
+        if ((!hasPurchaseSupplierId &&
+             !executeMigrationStep(
+                 "ALTER TABLE purchases ADD COLUMN supplier_id INTEGER DEFAULT 0;",
+                 err)) ||
+            (needsTotalCost &&
+             !executeMigrationStep(
+                 "ALTER TABLE purchases ADD COLUMN total_cost REAL DEFAULT 0.0;",
+                 err)) ||
+            (needsTimestamp &&
+             !executeMigrationStep(
+                 "ALTER TABLE purchases ADD COLUMN timestamp DATETIME;",
+                 err)) ||
+            (!hasPurchaseNotes &&
+             !executeMigrationStep(
+                 "ALTER TABLE purchases ADD COLUMN notes TEXT;",
+                 err))) {
+            cerr << "[Migration Error] Purchase schema update failed: "
+                 << err << endl;
+            return false;
+        }
+
+        if (needsTotalCost && hasTotalAmount &&
+            !executeMigrationStep(
+                "UPDATE purchases SET total_cost = total_amount;",
+                err)) {
+            cerr << "[Migration Error] Purchase total backfill failed: "
+                 << err << endl;
+            return false;
+        }
+
+        if (needsTimestamp && hasPurchaseDate &&
+            !executeMigrationStep(
+                "UPDATE purchases SET timestamp = purchase_date;",
+                err)) {
+            cerr << "[Migration Error] Purchase timestamp backfill failed: "
+                 << err << endl;
+            return false;
+        }
+
+        if ((!hasSupplierPhone &&
+             !executeMigrationStep(
+                 "ALTER TABLE suppliers ADD COLUMN phone TEXT;",
+                 err)) ||
+            (!hasSupplierEmail &&
+             !executeMigrationStep(
+                 "ALTER TABLE suppliers ADD COLUMN email TEXT;",
+                 err)) ||
+            (!hasSupplierAddress &&
+             !executeMigrationStep(
+                 "ALTER TABLE suppliers ADD COLUMN address TEXT;",
+                 err))) {
+            cerr << "[Migration Error] Supplier schema update failed: "
+                 << err << endl;
+            return false;
+        }
+
+        return true;
+    }();
+
+    if (!migrationSucceeded) {
+        return rollbackMigration();
     }
 
-    // 7. Migrate Suppliers table
-
-    if (!columnExists("suppliers", "phone") &&
-        !executeMigrationStep(
-            "ALTER TABLE suppliers ADD COLUMN phone TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
+    char* commitError = nullptr;
+    rc = sqlite3_exec(db, "COMMIT;", nullptr, nullptr, &commitError);
+    if (rc != SQLITE_OK) {
+        cerr << "[Migration Error] Failed to commit schema migration: "
+             << (commitError ? commitError : sqlite3_errmsg(db)) << endl;
+        sqlite3_free(commitError);
+        return rollbackMigration();
     }
-
-    if (!columnExists("suppliers", "email") &&
-        !executeMigrationStep(
-            "ALTER TABLE suppliers ADD COLUMN email TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
-
-    if (!columnExists("suppliers", "address") &&
-        !executeMigrationStep(
-            "ALTER TABLE suppliers ADD COLUMN address TEXT;",
-            err)) {
-        cerr << "[Migration Error] " << err << endl;
-        return false;
-    }
+    sqlite3_free(commitError);
 
     cout << "[Migration] Database schema checked successfully.\n";
     return true;
@@ -450,23 +584,42 @@ bool InventoryService::addProduct(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, product.productName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_double(stmt, 2, product.purchasePrice);
-    sqlite3_bind_double(stmt, 3, product.sellingPrice);
-    sqlite3_bind_int(stmt, 4, product.stockQuantity);
-    sqlite3_bind_int(stmt, 5, product.categoryId);
-    sqlite3_bind_int(stmt, 6, product.supplierId);
-    sqlite3_bind_int(stmt, 7, product.threshold > 0 ? product.threshold : 5);
-    sqlite3_bind_int(stmt, 8, product.reorderQuantity > 0 ? product.reorderQuantity : 10);
-    sqlite3_bind_text(stmt, 9, product.notes.c_str(), -1, SQLITE_TRANSIENT);
-
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, product.productName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt, 2, product.purchasePrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt, 3, product.sellingPrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 4, product.stockQuantity);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 5, product.categoryId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 6, product.supplierId);
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_int(
+            stmt, 7, product.threshold > 0 ? product.threshold : 5
+        );
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_int(
+            stmt, 8, product.reorderQuantity > 0 ? product.reorderQuantity : 10
+        );
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(
+            stmt, 9, product.notes.c_str(), -1, SQLITE_TRANSIENT
+        );
+    }
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product insert", &errorMsg)) {
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        handleFinalizeFailure(db, stmt, "Failed to finalize product insert", &errorMsg);
+        return false;
+    }
+
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize product insert", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -528,30 +681,43 @@ bool InventoryService::updateProduct(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, product.productName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_double(stmt, 2, product.purchasePrice);
-    sqlite3_bind_double(stmt, 3, product.sellingPrice);
-    sqlite3_bind_int(stmt, 4, product.stockQuantity);
-    sqlite3_bind_int(stmt, 5, product.categoryId);
-    sqlite3_bind_int(stmt, 6, product.supplierId);
-    sqlite3_bind_int(stmt, 7, product.threshold);
-    sqlite3_bind_int(stmt, 8, product.reorderQuantity);
-    sqlite3_bind_text(stmt, 9, product.notes.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 10, productId);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, product.productName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt, 2, product.purchasePrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_double(stmt, 3, product.sellingPrice);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 4, product.stockQuantity);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 5, product.categoryId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 6, product.supplierId);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 7, product.threshold);
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 8, product.reorderQuantity);
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(
+            stmt, 9, product.notes.c_str(), -1, SQLITE_TRANSIENT
+        );
+    }
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 10, productId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product update", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize product update", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Product ID not found for update.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize product update", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize product update", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -574,21 +740,28 @@ bool InventoryService::deleteProduct(int productId, string& errorMsg) {
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, productId);
+    int bindRc = sqlite3_bind_int(stmt, 1, productId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product deletion", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize product deletion", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Product ID not found for deletion.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize product deletion", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize product deletion", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -613,11 +786,16 @@ bool InventoryService::searchProductByName(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, searchPattern.c_str(), -1, SQLITE_TRANSIENT);
-
     results.clear();
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, searchPattern.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product search")) {
+        return false;
+    }
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Product p;
 
         p.productId = sqlite3_column_int(stmt, 0);
@@ -642,7 +820,10 @@ bool InventoryService::searchProductByName(
         results.push_back(p);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Product search")) {
+        results.clear();
+        return false;
+    }
     return true;
 }
 
@@ -662,11 +843,15 @@ bool InventoryService::getProductById(int productId, Product& product) {
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, productId);
+    int bindRc = sqlite3_bind_int(stmt, 1, productId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product lookup")) {
+        return false;
+    }
 
     bool found = false;
 
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc = sqlite3_step(stmt);
+    if (stepRc == SQLITE_ROW) {
         product.productId = sqlite3_column_int(stmt, 0);
 
         const char* pName =
@@ -688,7 +873,13 @@ bool InventoryService::getProductById(int productId, Product& product) {
         found = true;
     }
 
-    sqlite3_finalize(stmt);
+    if (stepRc != SQLITE_ROW && stepRc != SQLITE_DONE) {
+        finishReadStatement(db, stmt, stepRc, "Product lookup");
+        return false;
+    }
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize product lookup")) {
+        return false;
+    }
     return found;
 }
 
@@ -711,7 +902,8 @@ bool InventoryService::viewInventory() {
 
     bool found = false;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         found = true;
 
         const char* pName =
@@ -724,13 +916,15 @@ bool InventoryService::viewInventory() {
              << " | Stock: " << sqlite3_column_int(stmt, 4) << endl;
     }
 
+    if (!finishReadStatement(db, stmt, stepRc, "Inventory listing")) {
+        return false;
+    }
+
     if (!found) {
         cout << "No products found in inventory.\n";
     }
 
     cout << "-------------------------\n";
-
-    sqlite3_finalize(stmt);
     return true;
 }
 
@@ -753,15 +947,24 @@ bool InventoryService::addCategory(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, categoryName.c_str(), -1, SQLITE_TRANSIENT);
-
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, categoryName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind category insert", &errorMsg)) {
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize category insert", &errorMsg)) {
+            return false;
+        }
+        return false;
+    }
+
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize category insert", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -785,22 +988,31 @@ bool InventoryService::updateCategory(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, newCategoryName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 2, categoryId);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, newCategoryName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 2, categoryId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind category update", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize category update", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Category ID not found.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize category update", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize category update", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -818,21 +1030,28 @@ bool InventoryService::deleteCategory(int categoryId, string& errorMsg) {
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, categoryId);
+    int bindRc = sqlite3_bind_int(stmt, 1, categoryId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind category deletion", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize category deletion", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Category ID not found.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize category deletion", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize category deletion", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -851,7 +1070,8 @@ bool InventoryService::viewCategories(vector<Category>& categories) {
 
     categories.clear();
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Category c;
 
         c.categoryId = sqlite3_column_int(stmt, 0);
@@ -863,7 +1083,10 @@ bool InventoryService::viewCategories(vector<Category>& categories) {
         categories.push_back(c);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Category listing")) {
+        categories.clear();
+        return false;
+    }
     return true;
 }
 
@@ -892,18 +1115,33 @@ bool InventoryService::addSupplier(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, supplierName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, phone.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, email.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, address.c_str(), -1, SQLITE_TRANSIENT);
-
-    if (sqlite3_step(stmt) != SQLITE_DONE) {
-        errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, supplierName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 2, phone.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 3, email.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 4, address.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind supplier insert", &errorMsg)) {
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (sqlite3_step(stmt) != SQLITE_DONE) {
+        errorMsg = sqlite3_errmsg(db);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier insert", &errorMsg)) {
+            return false;
+        }
+        return false;
+    }
+
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier insert", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -928,25 +1166,40 @@ bool InventoryService::updateSupplier(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, supplier.supplierName.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, supplier.phone.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 3, supplier.email.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 4, supplier.address.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(stmt, 5, supplierId);
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, supplier.supplierName.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 2, supplier.phone.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 3, supplier.email.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (bindRc == SQLITE_OK) {
+        bindRc = sqlite3_bind_text(stmt, 4, supplier.address.c_str(), -1, SQLITE_TRANSIENT);
+    }
+    if (bindRc == SQLITE_OK) bindRc = sqlite3_bind_int(stmt, 5, supplierId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind supplier update", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier update", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Supplier ID not found.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize supplier update", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier update", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -964,21 +1217,28 @@ bool InventoryService::deleteSupplier(int supplierId, string& errorMsg) {
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, supplierId);
+    int bindRc = sqlite3_bind_int(stmt, 1, supplierId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind supplier deletion", &errorMsg)) {
+        return false;
+    }
 
     if (sqlite3_step(stmt) != SQLITE_DONE) {
         errorMsg = sqlite3_errmsg(db);
-        sqlite3_finalize(stmt);
+        if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier deletion", &errorMsg)) {
+            return false;
+        }
         return false;
     }
 
     if (sqlite3_changes(db) == 0) {
         errorMsg = "Supplier ID not found.";
-        sqlite3_finalize(stmt);
+        handleFinalizeFailure(db, stmt, "Failed to finalize supplier deletion", &errorMsg);
         return false;
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize supplier deletion", &errorMsg)) {
+        return false;
+    }
     return true;
 }
 
@@ -1002,11 +1262,16 @@ bool InventoryService::searchSupplierByName(
         return false;
     }
 
-    sqlite3_bind_text(stmt, 1, searchPattern.c_str(), -1, SQLITE_TRANSIENT);
-
     results.clear();
+    int bindRc = sqlite3_bind_text(
+        stmt, 1, searchPattern.c_str(), -1, SQLITE_TRANSIENT
+    );
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind supplier search")) {
+        return false;
+    }
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Supplier s;
 
         s.supplierId = sqlite3_column_int(stmt, 0);
@@ -1031,7 +1296,10 @@ bool InventoryService::searchSupplierByName(
         results.push_back(s);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Supplier search")) {
+        results.clear();
+        return false;
+    }
     return true;
 }
 
@@ -1052,7 +1320,8 @@ bool InventoryService::viewSuppliers(vector<Supplier>& suppliers) {
 
     suppliers.clear();
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Supplier s;
 
         s.supplierId = sqlite3_column_int(stmt, 0);
@@ -1077,7 +1346,10 @@ bool InventoryService::viewSuppliers(vector<Supplier>& suppliers) {
         suppliers.push_back(s);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Supplier listing")) {
+        suppliers.clear();
+        return false;
+    }
     return true;
 }
 
@@ -1167,6 +1439,15 @@ bool InventoryService::recordPurchase(
         }
         sqlite3_free(rollbackErr);
     };
+    auto includeFinalizeFailure = [&](sqlite3_stmt* stmt,
+                                       const string& operation,
+                                       string& operationError) {
+        int finalizeRc = sqlite3_finalize(stmt);
+        if (finalizeRc != SQLITE_OK) {
+            operationError += string("; failed to finalize ") + operation +
+                              ": " + sqlite3_errstr(finalizeRc);
+        }
+    };
 
     if (supplierId > 0) {
         const string checkSupplier =
@@ -1186,7 +1467,7 @@ bool InventoryService::recordPurchase(
         if (rc != SQLITE_OK) {
             string operationError =
                 string("Failed to bind supplier query: ") + sqlite3_errmsg(db);
-            sqlite3_finalize(supplierStmt);
+            includeFinalizeFailure(supplierStmt, "supplier query", operationError);
             rollbackWithError(operationError);
             return false;
         }
@@ -1194,9 +1475,13 @@ bool InventoryService::recordPurchase(
         rc = sqlite3_step(supplierStmt);
         int supplierFinalizeRc = sqlite3_finalize(supplierStmt);
         if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
-            rollbackWithError(
-                string("Failed to execute supplier query: ") + sqlite3_errmsg(db)
-            );
+            string operationError =
+                string("Failed to execute supplier query: ") + sqlite3_errmsg(db);
+            if (supplierFinalizeRc != SQLITE_OK) {
+                operationError += string("; failed to finalize supplier query: ") +
+                                  sqlite3_errstr(supplierFinalizeRc);
+            }
+            rollbackWithError(operationError);
             return false;
         }
         if (supplierFinalizeRc != SQLITE_OK) {
@@ -1212,7 +1497,7 @@ bool InventoryService::recordPurchase(
     }
 
     const string checkProduct =
-        "SELECT 1 FROM products WHERE product_id = ?;";
+        "SELECT stock_quantity FROM products WHERE product_id = ?;";
     sqlite3_stmt* productStmt = nullptr;
     rc = sqlite3_prepare_v2(
         db, checkProduct.c_str(), -1, &productStmt, nullptr
@@ -1228,17 +1513,25 @@ bool InventoryService::recordPurchase(
     if (rc != SQLITE_OK) {
         string operationError =
             string("Failed to bind product query: ") + sqlite3_errmsg(db);
-        sqlite3_finalize(productStmt);
+        includeFinalizeFailure(productStmt, "product query", operationError);
         rollbackWithError(operationError);
         return false;
     }
 
     rc = sqlite3_step(productStmt);
+    sqlite3_int64 currentStock = 0;
+    if (rc == SQLITE_ROW) {
+        currentStock = sqlite3_column_int64(productStmt, 0);
+    }
     int productFinalizeRc = sqlite3_finalize(productStmt);
     if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
-        rollbackWithError(
-            string("Failed to execute product query: ") + sqlite3_errmsg(db)
-        );
+        string operationError =
+            string("Failed to execute product query: ") + sqlite3_errmsg(db);
+        if (productFinalizeRc != SQLITE_OK) {
+            operationError += string("; failed to finalize product query: ") +
+                              sqlite3_errstr(productFinalizeRc);
+        }
+        rollbackWithError(operationError);
         return false;
     }
     if (productFinalizeRc != SQLITE_OK) {
@@ -1249,6 +1542,15 @@ bool InventoryService::recordPurchase(
     }
     if (rc == SQLITE_DONE) {
         rollbackWithError("Restock failed: Product ID does not exist.");
+        return false;
+    }
+    if (currentStock < 0 ||
+        currentStock > INT_MAX ||
+        static_cast<sqlite3_int64>(quantity) >
+            static_cast<sqlite3_int64>(INT_MAX) - currentStock) {
+        rollbackWithError(
+            "Restock failed: resulting stock exceeds the supported integer range."
+        );
         return false;
     }
 
@@ -1276,7 +1578,7 @@ bool InventoryService::recordPurchase(
     if (rc != SQLITE_OK) {
         string operationError =
             string("Failed to bind purchase insert: ") + sqlite3_errmsg(db);
-        sqlite3_finalize(purchaseStmt);
+        includeFinalizeFailure(purchaseStmt, "purchase insert", operationError);
         rollbackWithError(operationError);
         return false;
     }
@@ -1284,9 +1586,13 @@ bool InventoryService::recordPurchase(
     rc = sqlite3_step(purchaseStmt);
     int purchaseFinalizeRc = sqlite3_finalize(purchaseStmt);
     if (rc != SQLITE_DONE) {
-        rollbackWithError(
-            string("Failed to execute purchase insert: ") + sqlite3_errmsg(db)
-        );
+        string operationError =
+            string("Failed to execute purchase insert: ") + sqlite3_errmsg(db);
+        if (purchaseFinalizeRc != SQLITE_OK) {
+            operationError += string("; failed to finalize purchase insert: ") +
+                              sqlite3_errstr(purchaseFinalizeRc);
+        }
+        rollbackWithError(operationError);
         return false;
     }
     if (purchaseFinalizeRc != SQLITE_OK) {
@@ -1298,7 +1604,8 @@ bool InventoryService::recordPurchase(
 
     const string sqlUpdate =
         "UPDATE products SET stock_quantity = stock_quantity + ?, "
-        "purchase_price = ?, supplier_id = ? WHERE product_id = ?;";
+        "purchase_price = ?, supplier_id = ? WHERE product_id = ? "
+        "AND stock_quantity <= ?;";
 
     sqlite3_stmt* updateStmt = nullptr;
     rc = sqlite3_prepare_v2(
@@ -1315,10 +1622,13 @@ bool InventoryService::recordPurchase(
     if (rc == SQLITE_OK) rc = sqlite3_bind_double(updateStmt, 2, purchasePrice);
     if (rc == SQLITE_OK) rc = sqlite3_bind_int(updateStmt, 3, supplierId);
     if (rc == SQLITE_OK) rc = sqlite3_bind_int(updateStmt, 4, productId);
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_bind_int(updateStmt, 5, INT_MAX - quantity);
+    }
     if (rc != SQLITE_OK) {
         string operationError =
             string("Failed to bind stock update: ") + sqlite3_errmsg(db);
-        sqlite3_finalize(updateStmt);
+        includeFinalizeFailure(updateStmt, "stock update", operationError);
         rollbackWithError(operationError);
         return false;
     }
@@ -1326,9 +1636,13 @@ bool InventoryService::recordPurchase(
     rc = sqlite3_step(updateStmt);
     int updateFinalizeRc = sqlite3_finalize(updateStmt);
     if (rc != SQLITE_DONE) {
-        rollbackWithError(
-            string("Failed to execute stock update: ") + sqlite3_errmsg(db)
-        );
+        string operationError =
+            string("Failed to execute stock update: ") + sqlite3_errmsg(db);
+        if (updateFinalizeRc != SQLITE_OK) {
+            operationError += string("; failed to finalize stock update: ") +
+                              sqlite3_errstr(updateFinalizeRc);
+        }
+        rollbackWithError(operationError);
         return false;
     }
     if (updateFinalizeRc != SQLITE_OK) {
@@ -1381,7 +1695,8 @@ bool InventoryService::viewPurchaseHistory() {
 
     bool found = false;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         found = true;
 
         const char* prodName =
@@ -1402,13 +1717,15 @@ bool InventoryService::viewPurchaseHistory() {
              << " | Time: " << (timeTxt ? timeTxt : "N/A") << endl;
     }
 
+    if (!finishReadStatement(db, stmt, stepRc, "Purchase history")) {
+        return false;
+    }
+
     if (!found) {
         cout << "No purchase history recorded.\n";
     }
 
     cout << "--------------------------------\n";
-
-    sqlite3_finalize(stmt);
     return true;
 }
 
@@ -1436,11 +1753,16 @@ bool InventoryService::getPurchasesByProductId(
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, productId);
+    int bindRc = sqlite3_bind_int(stmt, 1, productId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind product purchase lookup")) {
+        purchases.clear();
+        return false;
+    }
 
     purchases.clear();
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Purchase pc;
 
         pc.purchaseId = sqlite3_column_int(stmt, 0);
@@ -1466,7 +1788,10 @@ bool InventoryService::getPurchasesByProductId(
         purchases.push_back(pc);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Product purchase lookup")) {
+        purchases.clear();
+        return false;
+    }
     return true;
 }
 
@@ -1494,11 +1819,16 @@ bool InventoryService::getPurchasesBySupplierId(
         return false;
     }
 
-    sqlite3_bind_int(stmt, 1, supplierId);
+    int bindRc = sqlite3_bind_int(stmt, 1, supplierId);
+    if (handleBindFailure(db, stmt, bindRc, "Failed to bind supplier purchase lookup")) {
+        purchases.clear();
+        return false;
+    }
 
     purchases.clear();
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         Purchase pc;
 
         pc.purchaseId = sqlite3_column_int(stmt, 0);
@@ -1524,7 +1854,10 @@ bool InventoryService::getPurchasesBySupplierId(
         purchases.push_back(pc);
     }
 
-    sqlite3_finalize(stmt);
+    if (!finishReadStatement(db, stmt, stepRc, "Supplier purchase lookup")) {
+        purchases.clear();
+        return false;
+    }
     return true;
 }
 
@@ -1556,8 +1889,8 @@ bool InventoryService::getInventorySummary(InventorySummary& summary) {
     }
 
     bool success = false;
-
-    if (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc = sqlite3_step(stmt);
+    if (stepRc == SQLITE_ROW) {
         summary.totalProducts = sqlite3_column_int(stmt, 0);
         summary.totalItems = sqlite3_column_int(stmt, 1);
         summary.totalPurchaseValue = sqlite3_column_double(stmt, 2);
@@ -1566,7 +1899,18 @@ bool InventoryService::getInventorySummary(InventorySummary& summary) {
         summary.outOfStockCount = sqlite3_column_int(stmt, 5);
 
         success = true;
+        stepRc = sqlite3_step(stmt);
+    } else if (stepRc != SQLITE_DONE) {
+        finishReadStatement(db, stmt, stepRc, "Inventory summary");
+        return false;
+    }
 
+    if (stepRc != SQLITE_DONE) {
+        finishReadStatement(db, stmt, stepRc, "Inventory summary");
+        return false;
+    }
+
+    if (success) {
         cout << "\n--- INVENTORY SUMMARY REPORT ---\n";
         cout << "Total Unique Products: " << summary.totalProducts << endl;
         cout << "Total Stock Items: " << summary.totalItems << endl;
@@ -1577,7 +1921,9 @@ bool InventoryService::getInventorySummary(InventorySummary& summary) {
         cout << "--------------------------------\n";
     }
 
-    sqlite3_finalize(stmt);
+    if (handleFinalizeFailure(db, stmt, "Failed to finalize inventory summary")) {
+        return false;
+    }
     return success;
 }
 
@@ -1599,14 +1945,18 @@ bool InventoryService::filterStock(int maxStock, bool lowStockOnly) {
     }
 
     if (!lowStockOnly) {
-        sqlite3_bind_int(stmt, 1, maxStock);
+        int bindRc = sqlite3_bind_int(stmt, 1, maxStock);
+        if (handleBindFailure(db, stmt, bindRc, "Failed to bind stock filter")) {
+            return false;
+        }
     }
 
     cout << "\n--- STOCK FILTER REPORT ---\n";
 
     bool found = false;
 
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
+    int stepRc;
+    while ((stepRc = sqlite3_step(stmt)) == SQLITE_ROW) {
         found = true;
 
         const char* pName =
@@ -1618,12 +1968,15 @@ bool InventoryService::filterStock(int maxStock, bool lowStockOnly) {
              << " | Threshold: " << sqlite3_column_int(stmt, 3) << endl;
     }
 
+    if (!finishReadStatement(db, stmt, stepRc, "Stock filter")) {
+        return false;
+    }
+
     if (!found) {
         cout << "No products match stock filter criteria.\n";
     }
 
     cout << "---------------------------\n";
 
-    sqlite3_finalize(stmt);
     return true;
 }

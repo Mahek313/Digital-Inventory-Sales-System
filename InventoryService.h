@@ -57,7 +57,12 @@ private:
     sqlite3* db;
     bool createTables();
     bool checkAndMigrateSchema();
-    bool columnExists(const std::string& tableName, const std::string& columnName);
+    bool columnExists(
+        const std::string& tableName,
+        const std::string& columnName,
+        bool& exists,
+        std::string& errorMsg
+    );
     bool executeMigrationStep(const std::string& sql, std::string& errorMsg);
 
 public:
