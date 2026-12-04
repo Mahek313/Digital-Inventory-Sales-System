@@ -36,15 +36,31 @@ int main() {
 
         switch (choice) {
             case 1: {
-                Product p;
+                Product p = {};
+                p.categoryId = 0;
+                p.supplierId = 0;
+                p.threshold = 5;
+                p.reorderQuantity = 10;
+
                 cout << "Enter Product Name: ";
                 getline(cin, p.productName);
+
                 cout << "Enter Purchase Price ($): ";
-                cin >> p.purchasePrice;
-                cout << "Enter Selling Price ($): ";
-                cin >> p.sellingPrice;
-                cout << "Enter Initial Stock Quantity: ";
-                cin >> p.stockQuantity;
+                bool validInput = static_cast<bool>(cin >> p.purchasePrice);
+                if (validInput) {
+                    cout << "Enter Selling Price ($): ";
+                    validInput = static_cast<bool>(cin >> p.sellingPrice);
+                }
+                if (validInput) {
+                    cout << "Enter Initial Stock Quantity: ";
+                    validInput = static_cast<bool>(cin >> p.stockQuantity);
+                }
+                if (!validInput) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "[Error] Invalid numeric input. Product was not added.\n";
+                    break;
+                }
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
                 string err;

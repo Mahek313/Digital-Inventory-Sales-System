@@ -1870,6 +1870,8 @@ bool InventoryService::getInventorySummary() {
 
 bool InventoryService::getInventorySummary(InventorySummary& summary) {
     if (!db) {
+        cerr << "[SQL Error] Cannot calculate inventory summary: database is not open."
+             << endl;
         return false;
     }
 
@@ -1882,49 +1884,151 @@ bool InventoryService::getInventorySummary(InventorySummary& summary) {
         "SUM(CASE WHEN stock_quantity = 0 THEN 1 ELSE 0 END) "
         "FROM products;";
 
-    sqlite3_stmt* stmt;
-
-    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) != SQLITE_OK) {
+    sqlite3_stmt* stmt = nullptr;
+    int rc = sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr);
+    if (rc != SQLITE_OK) {
+        cerr << "[SQL Error] Failed to prepare inventory summary: "
+             << sqlite3_errmsg(db) << endl;
+        if (stmt) {
+            int finalizeRc = sqlite3_finalize(stmt);
+            if (finalizeRc != SQLITE_OK) {
+                cerr << "[SQL Error] Failed to finalize inventory summary: "
+                     << sqlite3_errmsg(db) << endl;
+            }
+        }
         return false;
     }
 
-    bool success = false;
-    int stepRc = sqlite3_step(stmt);
-    if (stepRc == SQLITE_ROW) {
-        summary.totalProducts = sqlite3_column_int(stmt, 0);
-        summary.totalItems = sqlite3_column_int(stmt, 1);
-        summary.totalPurchaseValue = sqlite3_column_double(stmt, 2);
-        summary.totalRetailValue = sqlite3_column_double(stmt, 3);
-        summary.lowStockCount = sqlite3_column_int(stmt, 4);
-        summary.outOfStockCount = sqlite3_column_int(stmt, 5);
-
-        success = true;
-        stepRc = sqlite3_step(stmt);
-    } else if (stepRc != SQLITE_DONE) {
-        finishReadStatement(db, stmt, stepRc, "Inventory summary");
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) {
+        if (rc == SQLITE_DONE) {
+            cerr << "[SQL Error] Inventory summary query returned no aggregate row."
+                 << endl;
+            handleFinalizeFailure(db, stmt, "Failed to finalize inventory summary");
+        } else {
+            finishReadStatement(db, stmt, rc, "Inventory summary");
+        }
         return false;
     }
 
-    if (stepRc != SQLITE_DONE) {
-        finishReadStatement(db, stmt, stepRc, "Inventory summary");
-        return false;
-    }
+    sqlite3_int64 totalProducts = 0;
+    sqlite3_int64 totalItems = 0;
+    sqlite3_int64 lowStockCount = 0;
+    sqlite3_int64 outOfStockCount = 0;
+    double totalPurchaseValue = 0.0;
+    double totalRetailValue = 0.0;
+    string aggregateError;
 
-    if (success) {
-        cout << "\n--- INVENTORY SUMMARY REPORT ---\n";
-        cout << "Total Unique Products: " << summary.totalProducts << endl;
-        cout << "Total Stock Items: " << summary.totalItems << endl;
-        cout << "Total Investment Value: $" << summary.totalPurchaseValue << endl;
-        cout << "Total Potential Retail Value: $" << summary.totalRetailValue << endl;
-        cout << "Low Stock Items: " << summary.lowStockCount << endl;
-        cout << "Out of Stock Items: " << summary.outOfStockCount << endl;
-        cout << "--------------------------------\n";
+    auto readCountAggregate = [&](int column, sqlite3_int64& value,
+                                  bool allowNull) {
+        int type = sqlite3_column_type(stmt, column);
+        if (type == SQLITE_NULL) {
+            if (allowNull) {
+                value = 0;
+                return true;
+            }
+            aggregateError = "An inventory count aggregate was NULL.";
+            return false;
+        }
+        if (type != SQLITE_INTEGER) {
+            aggregateError = "An inventory count aggregate was not an integer.";
+            return false;
+        }
+        value = sqlite3_column_int64(stmt, column);
+        if (value < 0 || value > INT_MAX) {
+            aggregateError = "An inventory count aggregate exceeds the supported range.";
+            return false;
+        }
+        return true;
+    };
+
+    auto readStockAggregate = [&](sqlite3_int64& value) {
+        int type = sqlite3_column_type(stmt, 1);
+        if (type == SQLITE_NULL) {
+            value = 0;
+            return true;
+        }
+        if (type == SQLITE_INTEGER) {
+            value = sqlite3_column_int64(stmt, 1);
+            if (value >= 0 && value <= INT_MAX) {
+                return true;
+            }
+        } else if (type == SQLITE_FLOAT) {
+            double stockValue = sqlite3_column_double(stmt, 1);
+            if (std::isfinite(stockValue) &&
+                std::floor(stockValue) == stockValue &&
+                stockValue >= 0.0 &&
+                stockValue <= static_cast<double>(INT_MAX)) {
+                value = static_cast<sqlite3_int64>(stockValue);
+                return true;
+            }
+        }
+        aggregateError =
+            "The total stock is invalid or exceeds the supported integer range.";
+        return false;
+    };
+
+    auto readMoneyAggregate = [&](int column, double& value) {
+        int type = sqlite3_column_type(stmt, column);
+        if (type == SQLITE_NULL) {
+            value = 0.0;
+            return true;
+        }
+        if (type != SQLITE_INTEGER && type != SQLITE_FLOAT) {
+            aggregateError = "An inventory monetary aggregate was not numeric.";
+            return false;
+        }
+        value = sqlite3_column_double(stmt, column);
+        if (!std::isfinite(value)) {
+            aggregateError =
+                "An inventory monetary aggregate is outside the finite numeric range.";
+            return false;
+        }
+        return true;
+    };
+
+    bool aggregatesValid =
+        readCountAggregate(0, totalProducts, false) &&
+        readStockAggregate(totalItems) &&
+        readMoneyAggregate(2, totalPurchaseValue) &&
+        readMoneyAggregate(3, totalRetailValue) &&
+        readCountAggregate(4, lowStockCount, true) &&
+        readCountAggregate(5, outOfStockCount, true);
+
+    rc = sqlite3_step(stmt);
+    if (rc != SQLITE_DONE) {
+        finishReadStatement(db, stmt, rc, "Inventory summary");
+        return false;
     }
 
     if (handleFinalizeFailure(db, stmt, "Failed to finalize inventory summary")) {
         return false;
     }
-    return success;
+
+    if (!aggregatesValid) {
+        cerr << "[SQL Error] Failed to calculate inventory summary: "
+             << aggregateError << endl;
+        return false;
+    }
+
+    InventorySummary calculatedSummary;
+    calculatedSummary.totalProducts = static_cast<int>(totalProducts);
+    calculatedSummary.totalItems = static_cast<int>(totalItems);
+    calculatedSummary.totalPurchaseValue = totalPurchaseValue;
+    calculatedSummary.totalRetailValue = totalRetailValue;
+    calculatedSummary.lowStockCount = static_cast<int>(lowStockCount);
+    calculatedSummary.outOfStockCount = static_cast<int>(outOfStockCount);
+    summary = calculatedSummary;
+
+    cout << "\n--- INVENTORY SUMMARY REPORT ---\n";
+    cout << "Total Unique Products: " << summary.totalProducts << endl;
+    cout << "Total Stock Items: " << summary.totalItems << endl;
+    cout << "Total Investment Value: $" << summary.totalPurchaseValue << endl;
+    cout << "Total Potential Retail Value: $" << summary.totalRetailValue << endl;
+    cout << "Low Stock Items: " << summary.lowStockCount << endl;
+    cout << "Out of Stock Items: " << summary.outOfStockCount << endl;
+    cout << "--------------------------------\n";
+    return true;
 }
 
 bool InventoryService::filterStock(int maxStock, bool lowStockOnly) {
