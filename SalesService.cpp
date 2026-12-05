@@ -36,6 +36,10 @@ int SalesService::getValidInt(const string& prompt) {
     while (true) {
         cout << prompt;
         cin >> value;
+        if (cin.eof()) {
+            cout << "\n[Error] Input ended before a value was entered.\n";
+            return 0;
+        }
         if (cin.fail() || value <= 0) {
             cin.clear();
             cin.ignore(numeric_limits<streamsize>::max(), '\n');
@@ -232,6 +236,9 @@ void SalesService::recordSale() {
 
     cout << "\n--- Record New Sale ---\n";
     int productId = getValidInt("Enter Product ID: ");
+    if (productId <= 0) {
+        return;
+    }
     int quantitySold = getValidInt("Enter Quantity Sold: ");
 
     if (quantitySold <= 0) {
