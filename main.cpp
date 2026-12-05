@@ -27,6 +27,10 @@ int main() {
     do {
         displayMenu();
         if (!(cin >> choice)) {
+            if (cin.eof()) {
+                cout << "\nInput closed. Exiting application.\n";
+                break;
+            }
             cin.clear();
             cin.ignore(numeric_limits<streamsize>::max(), '\n');
             choice = 0;
@@ -36,15 +40,31 @@ int main() {
 
         switch (choice) {
             case 1: {
-                Product p;
+                Product p = {};
+                p.categoryId = 0;
+                p.supplierId = 0;
+                p.threshold = 5;
+                p.reorderQuantity = 10;
+
                 cout << "Enter Product Name: ";
                 getline(cin, p.productName);
+
                 cout << "Enter Purchase Price ($): ";
-                cin >> p.purchasePrice;
-                cout << "Enter Selling Price ($): ";
-                cin >> p.sellingPrice;
-                cout << "Enter Initial Stock Quantity: ";
-                cin >> p.stockQuantity;
+                bool validInput = static_cast<bool>(cin >> p.purchasePrice);
+                if (validInput) {
+                    cout << "Enter Selling Price ($): ";
+                    validInput = static_cast<bool>(cin >> p.sellingPrice);
+                }
+                if (validInput) {
+                    cout << "Enter Initial Stock Quantity: ";
+                    validInput = static_cast<bool>(cin >> p.stockQuantity);
+                }
+                if (!validInput) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "[Error] Invalid numeric input. Product was not added.\n";
+                    break;
+                }
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
                 string err;
@@ -87,14 +107,25 @@ int main() {
                 break;
             }
             case 5: {
-                int prodId, qty;
-                double pPrice;
+                int prodId = 0;
+                int qty = 0;
+                double pPrice = 0.0;
                 cout << "Enter Product ID to Restock: ";
-                cin >> prodId;
-                cout << "Enter Quantity to Add: ";
-                cin >> qty;
-                cout << "Enter Purchase Price per Unit ($): ";
-                cin >> pPrice;
+                bool validInput = static_cast<bool>(cin >> prodId);
+                if (validInput) {
+                    cout << "Enter Quantity to Add: ";
+                    validInput = static_cast<bool>(cin >> qty);
+                }
+                if (validInput) {
+                    cout << "Enter Purchase Price per Unit ($): ";
+                    validInput = static_cast<bool>(cin >> pPrice);
+                }
+                if (!validInput) {
+                    cin.clear();
+                    cin.ignore(numeric_limits<streamsize>::max(), '\n');
+                    cout << "[Error] Invalid numeric input. Purchase was not recorded.\n";
+                    break;
+                }
                 cin.ignore(numeric_limits<streamsize>::max(), '\n');
 
                 string err;
