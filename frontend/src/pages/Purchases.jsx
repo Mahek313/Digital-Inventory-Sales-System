@@ -1,65 +1,126 @@
-import { useState } from 'react'
+
+import { useState, useEffect } from 'react'
 import { Plus, Search, ShoppingBag, IndianRupee, Package, X } from 'lucide-react'
-
-const products = [
-  { name: 'Wireless Headphones', price: 1600 },
-  { name: 'Mechanical Keyboard', price: 2200 },
-  { name: 'Office Chair', price: 4200 },
-  { name: 'USB-C Hub', price: 850 },
-  { name: 'Laptop Stand', price: 500 },
-]
-
-const initialPurchases = [
-  { id: 'PUR001', supplier: 'Tech Supplies', product: 'Wireless Headphones', quantity: 20, price: 1600, date: '06 Dec 2026' },
-  { id: 'PUR002', supplier: 'Office World', product: 'Office Chair', quantity: 10, price: 4200, date: '05 Dec 2026' },
-  { id: 'PUR003', supplier: 'Digital Store', product: 'USB-C Hub', quantity: 15, price: 850, date: '04 Dec 2026' },
-]
+import { apiRequest } from '../api'
 
 function Purchases() {
-  const [purchases, setPurchases] = useState(initialPurchases)
+  const [purchases, setPurchases] = useState([])
+  const [products, setProducts] = useState([])
+  const [suppliers, setSuppliers] = useState([])
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({
-    supplier: '', product: '', quantity: 1, price: ''
+    supplier: '',
+    product: '',
+    quantity: 1,
+    price: ''
   })
+
+  const loadData = async () => {
+    try {
+      const [purchaseData, productData, supplierData] = await Promise.all([
+        apiRequest('/purchases'),
+        apiRequest('/products'),
+        apiRequest('/suppliers')
+      ])
+
+      setProducts(productData.map(p => ({
+        id: p.product_id,
+        name: p.product_name,
+        price: Number(p.purchase_price),
+        stock: Number(p.stock_quantity)
+      })))
+
+      setSuppliers(supplierData.map(s => ({
+        id: s.supplier_id,
+        name: s.supplier_name
+      })))
+
+      setPurchases(purchaseData.map(p => {
+        const product = productData.find(
+          item => item.product_id === p.product_id
+        )
+
+        const supplier = supplierData.find(
+          item => item.supplier_id === p.supplier_id
+        )
+
+        return {
+          id: p.purchase_id,
+          supplier: supplier?.supplier_name || 'N/A',
+          product: product?.product_name || 'N/A',
+          quantity: Number(p.quantity),
+          price: Number(p.purchase_price),
+          total: Number(p.total_cost)
+        }
+      }))
+    } catch (error) {
+      alert(error.message)
+    }
+  }
+
+  useEffect(() => {
+    loadData()
+  }, [])
 
   const total = Number(form.quantity) * Number(form.price || 0)
 
   const filtered = purchases.filter(p =>
-    p.id.toLowerCase().includes(search.toLowerCase()) ||
+    String(p.id).toLowerCase().includes(search.toLowerCase()) ||
     p.supplier.toLowerCase().includes(search.toLowerCase()) ||
     p.product.toLowerCase().includes(search.toLowerCase())
   )
 
-  const recordPurchase = e => {
+  const recordPurchase = async e => {
     e.preventDefault()
+
     const quantity = Number(form.quantity)
     const price = Number(form.price)
 
-    if (!form.supplier.trim() || !form.product ||
-        !Number.isInteger(quantity) || quantity <= 0 ||
-        !Number.isFinite(price) || price <= 0) {
+    const selectedProduct = products.find(
+      p => String(p.id) === form.product
+    )
+
+    if (
+      !form.supplier ||
+      !selectedProduct ||
+      !Number.isInteger(quantity) ||
+      quantity <= 0 ||
+      !Number.isFinite(price) ||
+      price <= 0
+    ) {
       alert('Please enter valid purchase details.')
       return
     }
 
-    const newPurchase = {
-      id: `PUR${String(Date.now()).slice(-6)}`,
-      supplier: form.supplier.trim(),
-      product: form.product,
-      quantity,
-      price,
-      date: new Date().toLocaleDateString('en-IN', {
-        day: '2-digit', month: 'short', year: 'numeric'
+    try {
+      await apiRequest('/purchases', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_id: selectedProduct.id,
+          supplier_id: Number(form.supplier),
+          quantity,
+          purchase_price: price
+        })
       })
-    }
 
-    setPurchases(current => [newPurchase, ...current])
-    setShowForm(false)
-    setForm({ supplier: '', product: '', quantity: 1, price: '' })
+      await loadData()
+
+      setShowForm(false)
+      setForm({
+        supplier: '',
+        product: '',
+        quantity: 1,
+        price: ''
+      })
+
+      alert('Purchase recorded successfully!')
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
-  const totalCost = purchases.reduce((sum, p) => sum + p.quantity * p.price, 0)
+  const totalCost = purchases.reduce((sum, p) => sum + p.total, 0)
   const unitsPurchased = purchases.reduce((sum, p) => sum + p.quantity, 0)
 
   return (
@@ -80,11 +141,13 @@ function Purchases() {
           <span>Total Purchases</span>
           <strong>{purchases.length}</strong>
         </div>
+
         <div className="purchases-summary-card">
           <div className="purchase-icon green"><IndianRupee size={21} /></div>
           <span>Total Purchase Cost</span>
           <strong>₹{totalCost.toLocaleString('en-IN')}</strong>
         </div>
+
         <div className="purchases-summary-card">
           <div className="purchase-icon blue"><Package size={21} /></div>
           <span>Units Purchased</span>
@@ -98,10 +161,14 @@ function Purchases() {
             <h3>Purchase History</h3>
             <p>{filtered.length} records found</p>
           </div>
+
           <div className="purchases-search">
             <Search size={17} />
-            <input placeholder="Search purchases..." value={search}
-              onChange={e => setSearch(e.target.value)} />
+            <input
+              placeholder="Search purchases..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
           </div>
         </div>
 
@@ -115,9 +182,9 @@ function Purchases() {
                 <th>QUANTITY</th>
                 <th>UNIT COST</th>
                 <th>TOTAL COST</th>
-                <th>DATE</th>
               </tr>
             </thead>
+
             <tbody>
               {filtered.map(p => (
                 <tr key={p.id}>
@@ -126,12 +193,18 @@ function Purchases() {
                   <td>{p.product}</td>
                   <td>{p.quantity}</td>
                   <td>₹{p.price.toLocaleString('en-IN')}</td>
-                  <td><strong>₹{(p.quantity * p.price).toLocaleString('en-IN')}</strong></td>
-                  <td>{p.date}</td>
+                  <td>
+                    <strong>₹{p.total.toLocaleString('en-IN')}</strong>
+                  </td>
                 </tr>
               ))}
+
               {filtered.length === 0 && (
-                <tr><td colSpan="7" className="empty-state">No purchases found.</td></tr>
+                <tr>
+                  <td colSpan="6" className="empty-state">
+                    No purchases found.
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
@@ -139,47 +212,99 @@ function Purchases() {
       </section>
 
       {showForm && (
-        <div className="inventory-modal-overlay" onClick={() => setShowForm(false)}>
-          <form className="inventory-modal" onSubmit={recordPurchase}
-            onClick={e => e.stopPropagation()}>
+        <div
+          className="inventory-modal-overlay"
+          onClick={() => setShowForm(false)}
+        >
+          <form
+            className="inventory-modal"
+            onSubmit={recordPurchase}
+            onClick={e => e.stopPropagation()}
+          >
             <div className="inventory-modal-heading">
               <div>
                 <h2>Record New Purchase</h2>
                 <p>Enter supplier and product details.</p>
               </div>
-              <button type="button" className="modal-close"
-                onClick={() => setShowForm(false)}><X size={20} /></button>
+
+              <button
+                type="button"
+                className="modal-close"
+                onClick={() => setShowForm(false)}
+              >
+                <X size={20} />
+              </button>
             </div>
 
-            <label>Supplier Name
-              <input required placeholder="Enter supplier name"
+            <label>Select Supplier
+              <select
+                required
                 value={form.supplier}
-                onChange={e => setForm({ ...form, supplier: e.target.value })} />
+                onChange={e =>
+                  setForm({ ...form, supplier: e.target.value })
+                }
+              >
+                <option value="">Choose a supplier</option>
+                {suppliers.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
             </label>
 
             <label>Select Product
-              <select required value={form.product}
+              <select
+                required
+                value={form.product}
                 onChange={e => {
-                  const product = products.find(p => p.name === e.target.value)
-                  setForm({ ...form, product: e.target.value, price: product ? String(product.price) : '' })
-                }}>
+                  const product = products.find(
+                    p => String(p.id) === e.target.value
+                  )
+
+                  setForm({
+                    ...form,
+                    product: e.target.value,
+                    price: product && product.price > 0
+                      ? String(product.price)
+                      : ''
+                  })
+                }}
+              >
                 <option value="">Choose a product</option>
                 {products.map(p => (
-                  <option key={p.name} value={p.name}>{p.name}</option>
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
                 ))}
               </select>
             </label>
 
             <div className="form-row">
               <label>Quantity
-                <input required type="number" min="1" step="1"
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  step="1"
                   value={form.quantity}
-                  onChange={e => setForm({ ...form, quantity: e.target.value })} />
+                  onChange={e =>
+                    setForm({ ...form, quantity: e.target.value })
+                  }
+                />
               </label>
+
               <label>Purchase Price (₹)
-                <input required type="number" min="0.01" step="0.01"
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
                   value={form.price}
-                  onChange={e => setForm({ ...form, price: e.target.value })} />
+                  onChange={e =>
+                    setForm({ ...form, price: e.target.value })
+                  }
+                />
               </label>
             </div>
 
@@ -189,9 +314,17 @@ function Purchases() {
             </div>
 
             <div className="inventory-modal-actions">
-              <button type="button" className="cancel-button"
-                onClick={() => setShowForm(false)}>Cancel</button>
-              <button type="submit" className="primary-button">Save Purchase</button>
+              <button
+                type="button"
+                className="cancel-button"
+                onClick={() => setShowForm(false)}
+              >
+                Cancel
+              </button>
+
+              <button type="submit" className="primary-button">
+                Save Purchase
+              </button>
             </div>
           </form>
         </div>

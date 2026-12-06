@@ -1,20 +1,36 @@
-import { useMemo, useState } from 'react'
-import { Plus, Search, Truck, Pencil, Trash2, X, Users } from 'lucide-react'
 
-const initialSuppliers = [
-  { id: 1, name: 'Tech Supplies', phone: '9876543210', email: 'tech@example.com', address: 'Bengaluru' },
-  { id: 2, name: 'Office World', phone: '9876501234', email: 'office@example.com', address: 'Mysuru' },
-  { id: 3, name: 'Global Electronics', phone: '9988776655', email: 'global@example.com', address: 'Chennai' },
-]
+import { useMemo, useState, useEffect } from 'react'
+import { apiRequest } from '../api'
+import { Plus, Search, Truck, Pencil, Trash2, X, Users } from 'lucide-react'
 
 const emptyForm = { name: '', phone: '', email: '', address: '' }
 
 function Suppliers() {
-  const [suppliers, setSuppliers] = useState(initialSuppliers)
+  const [suppliers, setSuppliers] = useState([])
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState(emptyForm)
+
+  useEffect(() => {
+    loadSuppliers()
+  }, [])
+
+  const loadSuppliers = async () => {
+    try {
+      const data = await apiRequest('/suppliers')
+
+      setSuppliers(data.map(supplier => ({
+        id: supplier.supplier_id,
+        name: supplier.supplier_name,
+        phone: supplier.phone || '',
+        email: supplier.email || '',
+        address: supplier.address || ''
+      })))
+    } catch (error) {
+      alert(error.message)
+    }
+  }
 
   const filteredSuppliers = useMemo(() => suppliers.filter(supplier =>
     `${supplier.name} ${supplier.phone} ${supplier.email} ${supplier.address}`
@@ -33,12 +49,12 @@ function Suppliers() {
       name: supplier.name,
       phone: supplier.phone,
       email: supplier.email,
-      address: supplier.address,
+      address: supplier.address
     })
     setShowForm(true)
   }
 
-  const saveSupplier = event => {
+  const saveSupplier = async event => {
     event.preventDefault()
 
     if (!form.name.trim() || !form.phone.trim()) {
@@ -66,27 +82,49 @@ function Suppliers() {
       return
     }
 
-    if (editingId) {
-      setSuppliers(prev => prev.map(supplier =>
-        supplier.id === editingId
-          ? { ...supplier, ...form, name: form.name.trim() }
-          : supplier
-      ))
-    } else {
-      setSuppliers(prev => [
-        ...prev,
-        { ...form, name: form.name.trim(), id: Date.now() },
-      ])
+    const supplierData = {
+      supplier_name: form.name.trim(),
+      phone: form.phone.trim(),
+      email: form.email.trim(),
+      address: form.address.trim()
     }
 
-    setShowForm(false)
-    setForm(emptyForm)
-    setEditingId(null)
+    try {
+      if (editingId !== null) {
+        await apiRequest(`/suppliers/${editingId}`, {
+          method: 'PUT',
+          body: JSON.stringify(supplierData)
+        })
+      } else {
+        await apiRequest('/suppliers', {
+          method: 'POST',
+          body: JSON.stringify(supplierData)
+        })
+      }
+
+      await loadSuppliers()
+
+      setShowForm(false)
+      setForm(emptyForm)
+      setEditingId(null)
+    } catch (error) {
+      alert(error.message)
+    }
   }
 
-  const deleteSupplier = id => {
+  const deleteSupplier = async id => {
     if (window.confirm('Are you sure you want to delete this supplier?')) {
-      setSuppliers(prev => prev.filter(supplier => supplier.id !== id))
+      try {
+        await apiRequest(`/suppliers/${id}`, {
+          method: 'DELETE'
+        })
+
+        setSuppliers(prev =>
+          prev.filter(supplier => supplier.id !== id)
+        )
+      } catch (error) {
+        alert(error.message)
+      }
     }
   }
 
@@ -180,7 +218,7 @@ function Suppliers() {
           <form className="inventory-modal" onSubmit={saveSupplier} onClick={event => event.stopPropagation()}>
             <div className="inventory-modal-heading">
               <div>
-                <h2>{editingId ? 'Edit Supplier' : 'Add New Supplier'}</h2>
+                <h2>{editingId !== null ? 'Edit Supplier' : 'Add New Supplier'}</h2>
                 <p>Enter supplier contact details.</p>
               </div>
               <button type="button" className="modal-close" onClick={() => setShowForm(false)}>
@@ -202,7 +240,7 @@ function Suppliers() {
 
             <div className="inventory-modal-actions">
               <button type="button" className="cancel-button" onClick={() => setShowForm(false)}>Cancel</button>
-              <button type="submit" className="primary-button">{editingId ? 'Save Changes' : 'Add Supplier'}</button>
+              <button type="submit" className="primary-button">{editingId !== null ? 'Save Changes' : 'Add Supplier'}</button>
             </div>
           </form>
         </div>

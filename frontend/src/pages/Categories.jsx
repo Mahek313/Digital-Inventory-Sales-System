@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
+import { apiRequest } from '../api'
 import { Plus, Search, Tags, Pencil, Trash2, X, Package } from 'lucide-react'
 
 const initialCategories = [
@@ -14,6 +15,22 @@ function Categories() {
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState({ name: '', description: '' })
+  useEffect(() => {
+    const loadCategories = async () => {
+      try {
+        const data = await apiRequest('/categories')
+        setCategories(data.map(category => ({
+          id: category.category_id,
+          name: category.category_name,
+          description: ''
+        })))
+      } catch (error) {
+        alert(error.message)
+      }
+    }
+
+    loadCategories()
+  }, [])
 
   const filtered = categories.filter(category =>
     category.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -32,53 +49,54 @@ function Categories() {
     setShowForm(true)
   }
 
-  const saveCategory = e => {
-    e.preventDefault()
+const saveCategory = async e => {
+  e.preventDefault()
 
-    const name = form.name.trim()
+  const name = form.name.trim()
 
-    if (!name) {
-      alert('Please enter a category name.')
-      return
-    }
+  if (!name) {
+    alert('Please enter a category name.')
+    return
+  }
 
-    const duplicate = categories.some(category =>
-      category.name.toLowerCase() === name.toLowerCase() &&
-      category.id !== editingId
-    )
+  const duplicate = categories.some(category =>
+    category.name.toLowerCase() === name.toLowerCase() &&
+    category.id !== editingId
+  )
 
-    if (duplicate) {
-      alert('This category already exists.')
-      return
-    }
+  if (duplicate) {
+    alert('This category already exists.')
+    return
+  }
 
+  try {
     if (editingId !== null) {
-      setCategories(current => current.map(category =>
-        category.id === editingId
-          ? { ...category, name, description: form.description.trim() }
-          : category
-      ))
+      await apiRequest(`/categories/${editingId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ category_name: name })
+      })
     } else {
-      setCategories(current => [
-        ...current,
-        {
-          id: Date.now(),
-          name,
-          description: form.description.trim()
-        }
-      ])
+      await apiRequest('/categories', {
+        method: 'POST',
+        body: JSON.stringify({ category_name: name })
+      })
     }
+
+    const data = await apiRequest('/categories')
+
+    setCategories(data.map(category => ({
+      id: category.category_id,
+      name: category.category_name,
+      description: ''
+    })))
 
     setShowForm(false)
     setForm({ name: '', description: '' })
     setEditingId(null)
+  } catch (error) {
+    alert(error.message)
   }
-
-  const deleteCategory = id => {
-    if (window.confirm('Are you sure you want to delete this category?')) {
-      setCategories(current => current.filter(category => category.id !== id))
-    }
-  }
+}
 
   return (
     <div className="categories-page">
