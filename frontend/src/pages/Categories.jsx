@@ -1,0 +1,203 @@
+import { useState } from 'react'
+import { Plus, Search, Tags, Pencil, Trash2, X, Package } from 'lucide-react'
+
+const initialCategories = [
+  { id: 1, name: 'Electronics', description: 'Electronic devices and accessories' },
+  { id: 2, name: 'Furniture', description: 'Office and home furniture' },
+  { id: 3, name: 'Accessories', description: 'Computer and mobile accessories' },
+  { id: 4, name: 'Office Supplies', description: 'Stationery and office essentials' },
+]
+
+function Categories() {
+  const [categories, setCategories] = useState(initialCategories)
+  const [search, setSearch] = useState('')
+  const [showForm, setShowForm] = useState(false)
+  const [editingId, setEditingId] = useState(null)
+  const [form, setForm] = useState({ name: '', description: '' })
+
+  const filtered = categories.filter(category =>
+    category.name.toLowerCase().includes(search.toLowerCase()) ||
+    category.description.toLowerCase().includes(search.toLowerCase())
+  )
+
+  const openAddForm = () => {
+    setEditingId(null)
+    setForm({ name: '', description: '' })
+    setShowForm(true)
+  }
+
+  const openEditForm = category => {
+    setEditingId(category.id)
+    setForm({ name: category.name, description: category.description })
+    setShowForm(true)
+  }
+
+  const saveCategory = e => {
+    e.preventDefault()
+
+    const name = form.name.trim()
+
+    if (!name) {
+      alert('Please enter a category name.')
+      return
+    }
+
+    const duplicate = categories.some(category =>
+      category.name.toLowerCase() === name.toLowerCase() &&
+      category.id !== editingId
+    )
+
+    if (duplicate) {
+      alert('This category already exists.')
+      return
+    }
+
+    if (editingId !== null) {
+      setCategories(current => current.map(category =>
+        category.id === editingId
+          ? { ...category, name, description: form.description.trim() }
+          : category
+      ))
+    } else {
+      setCategories(current => [
+        ...current,
+        {
+          id: Date.now(),
+          name,
+          description: form.description.trim()
+        }
+      ])
+    }
+
+    setShowForm(false)
+    setForm({ name: '', description: '' })
+    setEditingId(null)
+  }
+
+  const deleteCategory = id => {
+    if (window.confirm('Are you sure you want to delete this category?')) {
+      setCategories(current => current.filter(category => category.id !== id))
+    }
+  }
+
+  return (
+    <div className="categories-page">
+      <div className="categories-heading">
+        <div>
+          <h1>Category Management</h1>
+          <p>Organize and manage your product categories.</p>
+        </div>
+        <button className="primary-button" onClick={openAddForm}>
+          <Plus size={17} /> Add Category
+        </button>
+      </div>
+
+      <div className="categories-summary">
+        <div className="categories-summary-card">
+          <div className="category-icon purple"><Tags size={21} /></div>
+          <span>Total Categories</span>
+          <strong>{categories.length}</strong>
+        </div>
+        <div className="categories-summary-card">
+          <div className="category-icon blue"><Package size={21} /></div>
+          <span>Filtered Results</span>
+          <strong>{filtered.length}</strong>
+        </div>
+      </div>
+
+      <section className="panel categories-list-panel">
+        <div className="categories-toolbar">
+          <div>
+            <h3>All Categories</h3>
+            <p>{filtered.length} categories found</p>
+          </div>
+          <div className="categories-search">
+            <Search size={17} />
+            <input
+              placeholder="Search categories..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>CATEGORY NAME</th>
+                <th>DESCRIPTION</th>
+                <th>ACTIONS</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map(category => (
+                <tr key={category.id}>
+                  <td>CAT{String(category.id).slice(-3).padStart(3, '0')}</td>
+                  <td><strong>{category.name}</strong></td>
+                  <td>{category.description || '—'}</td>
+                  <td>
+                    <div className="category-actions">
+                      <button className="icon-button edit" title="Edit"
+                        onClick={() => openEditForm(category)}>
+                        <Pencil size={16} />
+                      </button>
+                      <button className="icon-button delete" title="Delete"
+                        onClick={() => deleteCategory(category.id)}>
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {filtered.length === 0 && (
+                <tr><td colSpan="4" className="empty-state">No categories found.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {showForm && (
+        <div className="inventory-modal-overlay" onClick={() => setShowForm(false)}>
+          <form className="inventory-modal" onSubmit={saveCategory}
+            onClick={e => e.stopPropagation()}>
+            <div className="inventory-modal-heading">
+              <div>
+                <h2>{editingId !== null ? 'Edit Category' : 'Add New Category'}</h2>
+                <p>Enter category information.</p>
+              </div>
+              <button type="button" className="modal-close"
+                onClick={() => setShowForm(false)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <label>Category Name
+              <input required placeholder="Enter category name"
+                value={form.name}
+                onChange={e => setForm({ ...form, name: e.target.value })} />
+            </label>
+
+            <label>Description
+              <textarea rows="3" placeholder="Enter category description"
+                value={form.description}
+                onChange={e => setForm({ ...form, description: e.target.value })} />
+            </label>
+
+            <div className="inventory-modal-actions">
+              <button type="button" className="cancel-button"
+                onClick={() => setShowForm(false)}>Cancel</button>
+              <button type="submit" className="primary-button">
+                {editingId !== null ? 'Update Category' : 'Save Category'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default Categories
