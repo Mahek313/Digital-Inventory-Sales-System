@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { Plus, Search, ShoppingCart, X, IndianRupee, Receipt } from 'lucide-react'
 
 const initialSales = [
-  { id: 'SAL001', customer: 'Rahul Sharma', product: 'Wireless Headphones', quantity: 2, price: 2499, date: '06 Dec 2026', status: 'Completed' },
-  { id: 'SAL002', customer: 'Priya Nair', product: 'Mechanical Keyboard', quantity: 1, price: 3299, date: '05 Dec 2026', status: 'Completed' },
-  { id: 'SAL003', customer: 'Arjun Kumar', product: 'Office Chair', quantity: 1, price: 5999, date: '04 Dec 2026', status: 'Completed' },
+  { id: 'SAL001', product: 'Wireless Headphones', quantity: 2, price: 2499, date: '06 Dec 2026', status: 'Completed' },
+  { id: 'SAL002', product: 'Mechanical Keyboard', quantity: 1, price: 3299, date: '05 Dec 2026', status: 'Completed' },
+  { id: 'SAL003', product: 'Office Chair', quantity: 1, price: 5999, date: '04 Dec 2026', status: 'Completed' },
 ]
 
 const availableProducts = [
@@ -20,14 +20,13 @@ function Sales() {
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({
-    customer: '', product: '', quantity: 1
+    product: '', quantity: 1
   })
 
   const selectedProduct = availableProducts.find(p => p.name === form.product)
   const total = selectedProduct ? selectedProduct.price * Number(form.quantity) : 0
 
   const filteredSales = sales.filter(s =>
-    s.customer.toLowerCase().includes(search.toLowerCase()) ||
     s.id.toLowerCase().includes(search.toLowerCase()) ||
     s.product.toLowerCase().includes(search.toLowerCase())
   )
@@ -36,7 +35,7 @@ function Sales() {
     e.preventDefault()
     const quantity = Number(form.quantity)
 
-    if (!form.customer.trim() || !selectedProduct ||
+    if (!selectedProduct ||
         !Number.isInteger(quantity) || quantity <= 0) {
       alert('Please enter valid sale details.')
       return
@@ -49,7 +48,6 @@ function Sales() {
 
     const newSale = {
       id: `SAL${String(Date.now()).slice(-6)}`,
-      customer: form.customer.trim(),
       product: selectedProduct.name,
       quantity,
       price: selectedProduct.price,
@@ -61,7 +59,7 @@ function Sales() {
 
     setSales(current => [newSale, ...current])
     setShowForm(false)
-    setForm({ customer: '', product: '', quantity: 1 })
+    setForm({ product: '', quantity: 1 })
   }
 
   const revenue = sales.reduce((sum, s) => sum + s.price * s.quantity, 0)
@@ -72,7 +70,7 @@ function Sales() {
       <div className="sales-heading">
         <div>
           <h1>Sales Management</h1>
-          <p>Track customer orders and manage your sales transactions.</p>
+          <p>Record and track your sales transactions.</p>
         </div>
         <button className="primary-button" onClick={() => setShowForm(true)}>
           <Plus size={17} /> Record Sale
@@ -118,7 +116,6 @@ function Sales() {
             <thead>
               <tr>
                 <th>SALE ID</th>
-                <th>CUSTOMER</th>
                 <th>PRODUCT</th>
                 <th>QUANTITY</th>
                 <th>UNIT PRICE</th>
@@ -131,7 +128,6 @@ function Sales() {
               {filteredSales.map(sale => (
                 <tr key={sale.id}>
                   <td><strong>{sale.id}</strong></td>
-                  <td>{sale.customer}</td>
                   <td>{sale.product}</td>
                   <td>{sale.quantity}</td>
                   <td>₹{sale.price.toLocaleString('en-IN')}</td>
@@ -141,7 +137,7 @@ function Sales() {
                 </tr>
               ))}
               {filteredSales.length === 0 && (
-                <tr><td colSpan="8" className="empty-state">No sales found.</td></tr>
+                <tr><td colSpan="7" className="empty-state">No sales found.</td></tr>
               )}
             </tbody>
           </table>
@@ -154,16 +150,10 @@ function Sales() {
             <div className="inventory-modal-heading">
               <div>
                 <h2>Record New Sale</h2>
-                <p>Enter customer and product details.</p>
+                <p>Enter product and quantity details.</p>
               </div>
               <button type="button" className="modal-close" onClick={() => setShowForm(false)}><X size={20} /></button>
             </div>
-
-            <label>Customer Name
-              <input required value={form.customer}
-                onChange={e => setForm({ ...form, customer: e.target.value })}
-                placeholder="Enter customer name" />
-            </label>
 
             <label>Select Product
               <select required value={form.product}
