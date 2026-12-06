@@ -1,4 +1,7 @@
 inventory.db
+node_modules/
+.env
+testdata/
 inventory*
 *.exe
 *.o
