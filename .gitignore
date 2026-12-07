@@ -1,0 +1,11 @@
+inventory.db
+node_modules/
+.env
+testdata/
+inventory*
+!frontend/src/pages/Inventory.jsx
+*.exe
+*.o
+inventory.exe
+sales.exe
+*.obj
