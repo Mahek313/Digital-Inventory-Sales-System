@@ -18,6 +18,7 @@ function Inventory() {
     name: '',
     category: '',
     stock: '',
+    purchaseCost: '',
     price: '',
     threshold: 5
   })
@@ -43,7 +44,8 @@ function Inventory() {
           || 'Unassigned',
         categoryId: product.category_id,
         stock: product.stock_quantity,
-        price: product.selling_price,
+        purchaseCost: Number(product.purchase_price),
+        price: Number(product.selling_price),
         threshold: product.threshold
       })))
     } catch (error) {
@@ -70,6 +72,7 @@ function Inventory() {
         ? String(categoryList[0].category_id)
         : '',
       stock: '',
+      purchaseCost: '',
       price: '',
       threshold: 5
     })
@@ -81,9 +84,10 @@ function Inventory() {
     setForm({
       name: product.name,
       category: product.categoryId ? String(product.categoryId) : '',
-      stock: product.stock,
-      price: product.price,
-      threshold: product.threshold
+      stock: String(product.stock),
+      purchaseCost: String(product.purchaseCost),
+      price: String(product.price),
+      threshold: String(product.threshold)
     })
     setShowForm(true)
   }
@@ -92,21 +96,26 @@ function Inventory() {
     e.preventDefault()
 
     const stock = Number(form.stock)
+    const purchaseCost = Number(form.purchaseCost)
     const price = Number(form.price)
     const threshold = Number(form.threshold)
 
     if (
       !form.name.trim() ||
       form.stock === '' ||
+      form.purchaseCost === '' ||
       form.price === '' ||
       !Number.isInteger(stock) ||
       stock < 0 ||
+      !Number.isFinite(purchaseCost) ||
+      purchaseCost < 0 ||
+      (stock > 0 && purchaseCost === 0) ||
       !Number.isFinite(price) ||
       price <= 0 ||
       !Number.isInteger(threshold) ||
       threshold < 0
     ) {
-      alert('Enter a valid product name, stock, price and threshold.')
+      alert('Enter valid product details. Purchase cost must be greater than zero when stock is available.')
       return
     }
 
@@ -115,12 +124,10 @@ function Inventory() {
       return
     }
 
-    const selectedCategory = Number(form.category)
-
     const productData = {
       product_name: form.name.trim(),
-      category_id: selectedCategory,
-      purchase_price: 0,
+      category_id: Number(form.category),
+      purchase_price: purchaseCost,
       selling_price: price,
       stock_quantity: stock,
       threshold,
@@ -396,6 +403,23 @@ function Inventory() {
               </label>
 
               <label>
+                Purchase Cost per Unit (₹)
+                <input
+                  required
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.purchaseCost}
+                  onChange={e =>
+                    setForm({ ...form, purchaseCost: e.target.value })
+                  }
+                  placeholder="Enter cost per unit"
+                />
+              </label>
+            </div>
+
+            <div className="inventory-form-row">
+              <label>
                 Selling Price (₹)
                 <input
                   required
@@ -409,21 +433,21 @@ function Inventory() {
                   placeholder="0.00"
                 />
               </label>
-            </div>
 
-            <label>
-              Low Stock Threshold
-              <input
-                required
-                type="number"
-                min="0"
-                step="1"
-                value={form.threshold}
-                onChange={e =>
-                  setForm({ ...form, threshold: e.target.value })
-                }
-              />
-            </label>
+              <label>
+                Low Stock Threshold
+                <input
+                  required
+                  type="number"
+                  min="0"
+                  step="1"
+                  value={form.threshold}
+                  onChange={e =>
+                    setForm({ ...form, threshold: e.target.value })
+                  }
+                />
+              </label>
+            </div>
 
             <div className="inventory-modal-actions">
               <button
