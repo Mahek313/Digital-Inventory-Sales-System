@@ -1,34 +1,29 @@
+
 import { useState, useEffect } from 'react'
 import { apiRequest } from '../api'
 import { Plus, Search, Tags, Pencil, Trash2, X, Package } from 'lucide-react'
 
-const initialCategories = [
-  { id: 1, name: 'Electronics', description: 'Electronic devices and accessories' },
-  { id: 2, name: 'Furniture', description: 'Office and home furniture' },
-  { id: 3, name: 'Accessories', description: 'Computer and mobile accessories' },
-  { id: 4, name: 'Office Supplies', description: 'Stationery and office essentials' },
-]
-
 function Categories() {
-  const [categories, setCategories] = useState(initialCategories)
+  const [categories, setCategories] = useState([])
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState({ name: '', description: '' })
-  useEffect(() => {
-    const loadCategories = async () => {
-      try {
-        const data = await apiRequest('/categories')
-        setCategories(data.map(category => ({
-          id: category.category_id,
-          name: category.category_name,
-          description: ''
-        })))
-      } catch (error) {
-        alert(error.message)
-      }
-    }
 
+  const loadCategories = async () => {
+    try {
+      const data = await apiRequest('/categories')
+      setCategories(data.map(category => ({
+        id: category.category_id,
+        name: category.category_name,
+        description: category.description || ''
+      })))
+    } catch (error) {
+      alert(error.message)
+    }
+  }
+
+  useEffect(() => {
     loadCategories()
   }, [])
 
@@ -49,54 +44,73 @@ function Categories() {
     setShowForm(true)
   }
 
-const saveCategory = async e => {
-  e.preventDefault()
+  const saveCategory = async e => {
+    e.preventDefault()
 
-  const name = form.name.trim()
+    const name = form.name.trim()
+    const description = form.description.trim()
 
-  if (!name) {
-    alert('Please enter a category name.')
-    return
-  }
-
-  const duplicate = categories.some(category =>
-    category.name.toLowerCase() === name.toLowerCase() &&
-    category.id !== editingId
-  )
-
-  if (duplicate) {
-    alert('This category already exists.')
-    return
-  }
-
-  try {
-    if (editingId !== null) {
-      await apiRequest(`/categories/${editingId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ category_name: name })
-      })
-    } else {
-      await apiRequest('/categories', {
-        method: 'POST',
-        body: JSON.stringify({ category_name: name })
-      })
+    if (!name) {
+      alert('Please enter a category name.')
+      return
     }
 
-    const data = await apiRequest('/categories')
+    const duplicate = categories.some(category =>
+      category.name.toLowerCase() === name.toLowerCase() &&
+      category.id !== editingId
+    )
 
-    setCategories(data.map(category => ({
-      id: category.category_id,
-      name: category.category_name,
-      description: ''
-    })))
+    if (duplicate) {
+      alert('This category already exists.')
+      return
+    }
 
-    setShowForm(false)
-    setForm({ name: '', description: '' })
-    setEditingId(null)
-  } catch (error) {
-    alert(error.message)
+    try {
+      if (editingId !== null) {
+        await apiRequest(`/categories/${editingId}`, {
+          method: 'PUT',
+          body: {
+            category_name: name,
+            description
+          }
+        })
+      } else {
+        await apiRequest('/categories', {
+          method: 'POST',
+          body: {
+            category_name: name,
+            description
+          }
+        })
+      }
+
+      await loadCategories()
+
+      setShowForm(false)
+      setForm({ name: '', description: '' })
+      setEditingId(null)
+      alert('Category saved successfully!')
+    } catch (error) {
+      alert(error.message)
+    }
   }
-}
+
+  const deleteCategory = async id => {
+    if (!window.confirm('Are you sure you want to delete this category?')) {
+      return
+    }
+
+    try {
+      await apiRequest(`/categories/${id}`, {
+        method: 'DELETE'
+      })
+
+      await loadCategories()
+      alert('Category deleted successfully!')
+    } catch (error) {
+      alert(error.message)
+    }
+  }
 
   return (
     <div className="categories-page">
@@ -170,7 +184,9 @@ const saveCategory = async e => {
                 </tr>
               ))}
               {filtered.length === 0 && (
-                <tr><td colSpan="4" className="empty-state">No categories found.</td></tr>
+                <tr>
+                  <td colSpan="4" className="empty-state">No categories found.</td>
+                </tr>
               )}
             </tbody>
           </table>

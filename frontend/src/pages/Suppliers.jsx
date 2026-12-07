@@ -93,12 +93,12 @@ function Suppliers() {
       if (editingId !== null) {
         await apiRequest(`/suppliers/${editingId}`, {
           method: 'PUT',
-          body: JSON.stringify(supplierData)
+          body: supplierData
         })
       } else {
         await apiRequest('/suppliers', {
           method: 'POST',
-          body: JSON.stringify(supplierData)
+          body: supplierData
         })
       }
 

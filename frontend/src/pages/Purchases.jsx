@@ -96,12 +96,12 @@ function Purchases() {
     try {
       await apiRequest('/purchases', {
         method: 'POST',
-        body: JSON.stringify({
+        body: {
           product_id: selectedProduct.id,
           supplier_id: Number(form.supplier),
           quantity,
           purchase_price: price
-        })
+        }
       })
 
       await loadData()
