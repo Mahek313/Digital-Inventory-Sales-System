@@ -2,7 +2,7 @@
 import { useState, useEffect } from 'react'
 import {
   LayoutDashboard, Package, ShoppingCart, ShoppingBag,
-  Tags, Truck, BarChart3, Settings, Search, Bell,
+  Tags, Truck, BarChart3, Search,
   Moon, Sun, TrendingUp, AlertTriangle,
   ArrowUpRight, Plus, Menu, X, Boxes, IndianRupee
 } from 'lucide-react'
@@ -195,21 +195,14 @@ function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="help-card">
-            <div className="help-icon"><Settings size={19} /></div>
-            <h4>Need help?</h4>
-            <p>Manage your inventory with ease.</p>
-            <button onClick={() => setActivePage('Settings')}>
-              Settings <ArrowUpRight size={14} />
-            </button>
-          </div>
+
           <div className="profile">
             <div className="avatar">MM</div>
             <div className="profile-info">
               <strong>Admin User</strong>
               <span>Administrator</span>
             </div>
-            <Settings size={18} className="profile-settings" />
+
           </div>
         </div>
       </aside>
@@ -250,10 +243,6 @@ function App() {
               {darkMode ? <Sun size={20} /> : <Moon size={20} />}
             </button>
 
-            <button className="icon-button notification-button" title="Notifications">
-              <Bell size={20} />
-              <span />
-            </button>
 
             <div className="top-avatar">MM</div>
           </div>
