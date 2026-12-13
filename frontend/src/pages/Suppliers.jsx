@@ -12,10 +12,6 @@ function Suppliers() {
   const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState(emptyForm)
 
-  useEffect(() => {
-    loadSuppliers()
-  }, [])
-
   const loadSuppliers = async () => {
     try {
       const data = await apiRequest('/suppliers')
@@ -31,6 +27,11 @@ function Suppliers() {
       alert(error.message)
     }
   }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadSuppliers() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const filteredSuppliers = useMemo(() => suppliers.filter(supplier =>
     `${supplier.name} ${supplier.phone} ${supplier.email} ${supplier.address}`

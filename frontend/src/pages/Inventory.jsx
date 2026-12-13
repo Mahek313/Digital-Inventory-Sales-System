@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react'
 import { apiRequest } from '../api'
 import {
   Search, Plus, Package, Pencil, Trash2, X,
-  Filter, Download
+  Filter
 } from 'lucide-react'
 
 function Inventory() {
@@ -22,10 +22,6 @@ function Inventory() {
     price: '',
     threshold: 5
   })
-
-  useEffect(() => {
-    loadInventory()
-  }, [])
 
   const loadInventory = async () => {
     try {
@@ -52,6 +48,11 @@ function Inventory() {
       alert(error.message)
     }
   }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadInventory() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const categories = [
     'All',

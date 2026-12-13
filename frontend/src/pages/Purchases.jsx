@@ -60,7 +60,8 @@ function Purchases() {
   }
 
   useEffect(() => {
-    loadData()
+    const timer = window.setTimeout(() => { void loadData() }, 0)
+    return () => window.clearTimeout(timer)
   }, [])
 
   const total = Number(form.quantity) * Number(form.price || 0)

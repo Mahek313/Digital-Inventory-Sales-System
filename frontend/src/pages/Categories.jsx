@@ -24,7 +24,8 @@ function Categories() {
   }
 
   useEffect(() => {
-    loadCategories()
+    const timer = window.setTimeout(() => { void loadCategories() }, 0)
+    return () => window.clearTimeout(timer)
   }, [])
 
   const filtered = categories.filter(category =>

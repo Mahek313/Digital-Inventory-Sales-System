@@ -1,11 +1,9 @@
 
 import { useEffect, useState } from 'react'
 import {
-  BarChart3,
   TrendingUp,
   Package,
   ShoppingCart,
-  IndianRupee,
   AlertTriangle
 } from 'lucide-react'
 import { apiRequest } from '../api'
@@ -14,10 +12,6 @@ function Reports() {
   const [reportData, setReportData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    loadReports()
-  }, [])
 
   const loadReports = async () => {
     try {
@@ -31,6 +25,11 @@ function Reports() {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadReports() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const formatCurrency = value =>
     `₹${Number(value || 0).toLocaleString('en-IN')}`

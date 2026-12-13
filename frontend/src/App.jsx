@@ -1,13 +1,14 @@
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
-  LayoutDashboard, Package, ShoppingCart, ShoppingBag,
-  Tags, Truck, BarChart3, Search,
-  Moon, Sun, TrendingUp, AlertTriangle,
-  ArrowUpRight, Plus, Menu, X, Boxes, IndianRupee
+  Home as HomeIcon, LayoutDashboard, Package, ShoppingCart, ShoppingBag,
+  Tags, Truck, BarChart3, Search, Bell,
+  Moon, Sun, AlertTriangle, LogIn, LogOut, UserRound, Check,
+  ArrowUpRight, Plus, Boxes, IndianRupee, Settings as SettingsIcon, ChevronDown
 } from 'lucide-react'
 import './App.css'
-import { apiRequest } from './api'
+import { apiRequest, API_BASE_URL } from './api'
+import StockWiseHome from './components/StockWiseHome'
 import Inventory from './pages/Inventory'
 import Sales from './pages/Sales'
 import Purchases from './pages/Purchases'
@@ -26,23 +27,38 @@ const navigation = [
 ]
 
 function App() {
-  const [darkMode, setDarkMode] = useState(false)
-  const [activePage, setActivePage] = useState('Dashboard')
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('stockwise-theme') === 'dark')
+  const [activePage, setActivePage] = useState('Home')
   const [search, setSearch] = useState('')
-  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [notificationState, setNotificationState] = useState({ items: [], low_stock_product_count: 0 })
+  const [streamConnected, setStreamConnected] = useState(false)
+  const profiles = [
+    { name: 'Admin', email: 'admin@stockwise.local' },
+    { name: 'Manager', email: 'manager@stockwise.local' },
+    { name: 'Staff', email: 'staff@stockwise.local' },
+  ]
+  const [profile, setProfile] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('stockwise-profile')) || profiles[0] } catch { return profiles[0] }
+  })
+  const [signedIn, setSignedIn] = useState(() => localStorage.getItem('stockwise-signed-in') !== 'false')
+  const changeSession = next => {
+    localStorage.setItem('stockwise-signed-in', String(next))
+    setSignedIn(next)
+  }
 
   const [dashboard, setDashboard] = useState(null)
+  const [dashboardLoading, setDashboardLoading] = useState(true)
+  const [dashboardError, setDashboardError] = useState('')
   const [products, setProducts] = useState([])
-  const [categories, setCategories] = useState([])
   const [sales, setSales] = useState([])
   const [purchases, setPurchases] = useState([])
   const [suppliers, setSuppliers] = useState([])
 
-  useEffect(() => {
-    loadDashboard()
-  }, [])
-
-  const loadDashboard = async () => {
+  const loadDashboard = useCallback(async () => {
+    setDashboardLoading(true)
+    setDashboardError('')
     try {
       const [
         dashboardData,
@@ -61,7 +77,6 @@ function App() {
       ])
 
       setDashboard(dashboardData)
-      setCategories(categoryData)
       setSuppliers(supplierData)
 
       setProducts(productData.map(p => {
@@ -88,9 +103,41 @@ function App() {
       setPurchases(purchaseData)
     } catch (error) {
       console.error('Dashboard loading error:', error)
-      alert(`Dashboard could not load: ${error.message}`)
+      setDashboardError(error.message || 'The API is unavailable.')
+    } finally {
+      setDashboardLoading(false)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem('stockwise-theme', darkMode ? 'dark' : 'light')
+    document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light'
+  }, [darkMode])
+
+  useEffect(() => {
+    localStorage.setItem('stockwise-profile', JSON.stringify(profile))
+  }, [profile])
+
+  useEffect(() => {
+    const stream = new EventSource(`${API_BASE_URL}/notifications/stream`)
+    stream.onopen = () => setStreamConnected(true)
+    stream.onerror = () => setStreamConnected(false)
+    stream.addEventListener('notifications', event => {
+      try {
+        setNotificationState(JSON.parse(event.data))
+        void loadDashboard()
+      } catch (error) {
+        console.error('Could not read live notification:', error)
+      }
+    })
+    return () => stream.close()
+  }, [loadDashboard])
+
+  useEffect(() => {
+    if (activePage !== 'Home') return undefined
+    const timer = window.setTimeout(() => { void loadDashboard() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [activePage, loadDashboard])
 
   const filteredProducts = products.filter(product =>
     product.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -126,7 +173,7 @@ function App() {
     },
     {
       label: 'Low Stock Items',
-      value: lowStockProducts.length.toLocaleString('en-IN'),
+      value: Number(dashboard?.low_stock_product_count ?? lowStockProducts.length).toLocaleString('en-IN'),
       icon: AlertTriangle,
       color: 'orange'
     },
@@ -162,106 +209,95 @@ function App() {
 
   return (
     <div className={`app-shell ${darkMode ? 'dark' : 'light'}`}>
-      <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : ''}`}>
-        <div className="brand">
-          <div className="brand-icon"><Boxes size={25} /></div>
-          <div>
-            <h2>StockWise</h2>
-            <span>Inventory Manager</span>
-          </div>
-          <button className="mobile-close" onClick={() => setSidebarOpen(false)}>
-            <X />
-          </button>
-        </div>
-
-        <div className="nav-label">MAIN MENU</div>
-        <nav className="navigation">
-          {navigation.map(({ name, icon: Icon }) => (
-            <button
-              key={name}
-              className={`nav-item ${activePage === name ? 'active' : ''}`}
-              onClick={() => {
-                setActivePage(name)
-                setSidebarOpen(false)
-              }}
-            >
-              <Icon size={19} />
-              <span>{name}</span>
-              {name === 'Inventory' && (
-                <span className="nav-count">{totalProducts}</span>
-              )}
-            </button>
-          ))}
-        </nav>
-
-        <div className="sidebar-bottom">
-
-          <div className="profile">
-            <div className="avatar">MM</div>
-            <div className="profile-info">
-              <strong>Admin User</strong>
-              <span>Administrator</span>
-            </div>
-
-          </div>
-        </div>
-      </aside>
-
-      {sidebarOpen && (
-        <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
-      )}
-
       <main className="main-content">
-        <header className="topbar">
-          <div className="topbar-left">
-            <button className="mobile-menu" onClick={() => setSidebarOpen(true)}>
-              <Menu />
-            </button>
-            <div>
-              <div className="breadcrumb">Pages / <strong>{activePage}</strong></div>
-              <h3>{activePage}</h3>
-            </div>
+        <header className="world-topbar">
+          <button className="wordmark" onClick={() => setActivePage('Home')} aria-label="Go to StockWise home">
+            <span className="wordmark-cube"><Package size={52} strokeWidth={1.8} /></span>
+            <span className="wordmark-copy"><strong>StockWise</strong><small>Inventory Management</small></span>
+          </button>
+
+          <div className="topbar-welcome">
+            <span>{activePage === 'Home' ? '' : 'STOCKWISE  /  WORKSPACE'}</span>
+            <strong>{activePage === 'Home' ? `Welcome back, ${profile.name}!` : activePage}</strong>
+            <p>Manage your inventory, sales and business all in one place.</p>
           </div>
 
           <div className="topbar-actions">
-            <div className="search-box">
-              <Search size={18} />
-              <input
-                type="text"
-                placeholder="Search products..."
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-              />
-              <kbd>⌘ K</kbd>
-            </div>
-
-            <button
-              className="icon-button"
-              onClick={() => setDarkMode(!darkMode)}
-              title="Toggle theme"
-            >
-              {darkMode ? <Sun size={20} /> : <Moon size={20} />}
+            <button className="header-icon-button notification-button" title="View live stock notifications" aria-label={`View ${notificationState.low_stock_product_count} live stock notifications`} aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen(value => !value)}>
+              <Bell size={19} />
+              {notificationState.low_stock_product_count > 0 && <span className="notification-count">{notificationState.low_stock_product_count}</span>}
             </button>
+            {notificationsOpen && (
+              <div className="notification-menu" role="dialog" aria-label="Live notifications">
+                <div className="notification-menu-heading">
+                  <div><strong>Stock alerts</strong><small className={streamConnected ? 'live-status connected' : 'live-status'}>{streamConnected ? 'Live from backend' : 'Reconnecting…'}</small></div>
+                  <span>{notificationState.items?.length || 0}</span>
+                </div>
+                {notificationState.items?.length ? notificationState.items.map(item => (
+                  <button className="notification-item" key={item.product_id} onClick={() => { setActivePage('Inventory'); setNotificationsOpen(false) }}>
+                    <AlertTriangle size={17} />
+                    <span><strong>{item.product_name}</strong><small>{item.stock_quantity} in stock · threshold {item.threshold}</small></span>
+                  </button>
+                )) : <p className="notification-empty">No low-stock alerts right now.</p>}
+                <button className="notification-view-all" onClick={() => { setActivePage('Dashboard'); setNotificationsOpen(false) }}>Open dashboard</button>
+              </div>
+            )}
 
-
-            <div className="top-avatar">MM</div>
+            <div className="profile-menu-wrap">
+              <button className="profile-chip" onClick={() => setMoreOpen(value => !value)} aria-label="Open account and workspace menu" aria-expanded={moreOpen}>
+                <span>{signedIn ? profile.name.slice(0, 1).toUpperCase() : '·'}</span><ChevronDown size={16} />
+              </button>
+              {moreOpen && (
+                <div className="profile-menu" role="menu" aria-label="Account and workspace menu">
+                  <div className="profile-menu-account"><strong>{signedIn ? profile.name : 'Signed out'}</strong><small>{signedIn ? profile.email : 'Local profile'}</small></div>
+                  <button role="menuitem" onClick={() => { setActivePage('Settings'); setMoreOpen(false) }}><UserRound size={17} /><span>Account settings</span></button>
+                  {navigation.map(({ name, icon: Icon }) => (
+                    <button key={name} role="menuitem" onClick={() => { setActivePage(name); setMoreOpen(false) }}>
+                      <Icon size={17} /><span>{name}</span>
+                    </button>
+                  ))}
+                  <button role="menuitem" onClick={() => { changeSession(!signedIn); setMoreOpen(false) }}>{signedIn ? <LogOut size={17} /> : <LogIn size={17} />}<span>{signedIn ? 'Sign out' : 'Sign in locally'}</span></button>
+                </div>
+              )}
+            </div>
           </div>
         </header>
 
-        <div className="page-content">
-          {activePage === 'Dashboard' ? (
+        <div className={`page-content ${activePage === 'Home' ? 'home-page-content' : ''}`}>
+          {activePage === 'Home' ? (
+            <StockWiseHome
+              dashboard={dashboard}
+              loading={dashboardLoading}
+              error={dashboardError}
+              onRetry={loadDashboard}
+              onNavigate={page => {
+                setActivePage(page)
+                setMoreOpen(false)
+              }}
+            />
+          ) : activePage === 'Dashboard' ? (
             <>
               <section className="welcome-section">
                 <div>
-                  <h1>Welcome back, Admin! <span>👋</span></h1>
-                  <p>Here's what's happening with your store today.</p>
+                  <span className="eyebrow">BUSINESS CONTROL ROOM</span>
+                  <h1>Dashboard <span>overview</span></h1>
+                  <p>Your inventory, sales and operations at a glance.</p>
                 </div>
-                <button
-                  className="primary-button"
-                  onClick={() => setActivePage('Inventory')}
-                >
-                  <Plus size={18} /> Manage Inventory
-                </button>
+                <div className="dashboard-heading-actions">
+                  <label className="dashboard-search">
+                    <Search size={17} aria-hidden="true" />
+                    <input
+                      aria-label="Search dashboard products"
+                      type="search"
+                      placeholder="Search products…"
+                      value={search}
+                      onChange={event => setSearch(event.target.value)}
+                    />
+                  </label>
+                  <button className="primary-button" onClick={() => setActivePage('Inventory')}>
+                    <Plus size={18} /> Manage Inventory
+                  </button>
+                </div>
               </section>
 
               <section className="stats-grid">
@@ -452,21 +488,76 @@ function App() {
             <Suppliers />
           ) : activePage === 'Reports' ? (
             <Reports />
+          ) : activePage === 'Settings' ? (
+            <section className="settings-page">
+              <div className="settings-heading">
+                <span className="eyebrow">PREFERENCES</span>
+                <h1>Settings</h1>
+                <p>Adjust the appearance of your StockWise workspace.</p>
+              </div>
+              <article className="settings-card">
+                <div className="settings-card-icon"><SettingsIcon size={21} /></div>
+                <div className="settings-card-copy">
+                  <strong>Appearance</strong>
+                  <span>{darkMode ? 'Dark theme' : 'Light theme'}</span>
+                </div>
+                <button className="secondary-button" onClick={() => setDarkMode(value => !value)}>
+                  {darkMode ? <Sun size={17} /> : <Moon size={17} />}
+                  Switch to {darkMode ? 'light' : 'dark'} theme
+                </button>
+              </article>
+              <article className="settings-card account-settings-card">
+                <div className="settings-card-icon"><UserRound size={21} /></div>
+                <div className="settings-card-copy">
+                  <strong>Account profile</strong>
+                  <span>Local profile controls · no password authentication is configured</span>
+                </div>
+                <label className="account-select-label">Switch profile
+                  <select aria-label="Switch local account profile" value={profile.name} onChange={event => setProfile(profiles.find(item => item.name === event.target.value) || profiles[0])}>
+                    {profiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.email}</option>)}
+                  </select>
+                </label>
+                <button className="secondary-button" onClick={() => changeSession(!signedIn)}>
+                  {signedIn ? <LogOut size={17} /> : <LogIn size={17} />}{signedIn ? 'Sign out' : 'Sign in locally'}
+                </button>
+              </article>
+            </section>
           ) : (
             <section className="placeholder-panel">
               <div className="placeholder-icon"><Boxes size={32} /></div>
               <h2>{activePage}</h2>
               <p>This section is ready for development. We'll connect it to your inventory APIs next.</p>
-              <button
-                className="primary-button"
-                onClick={() => setActivePage('Dashboard')}
-              >
-                Back to Dashboard
-              </button>
+              <button className="primary-button" onClick={() => setActivePage('Home')}>Back to StockWise home</button>
             </section>
           )}
         </div>
       </main>
+
+      {!signedIn && <div className="signed-out-overlay"><section className="signed-out-card"><div className="settings-card-icon"><UserRound size={24} /></div><h1>Choose a local profile</h1><p>This workspace stores profile selection in this browser. It does not authenticate users.</p><label>Profile<select value={profile.name} onChange={event => setProfile(profiles.find(item => item.name === event.target.value) || profiles[0])}>{profiles.map(item => <option key={item.name} value={item.name}>{item.name} · {item.email}</option>)}</select></label><button className="primary-button" onClick={() => changeSession(true)}><Check size={17} />Continue as {profile.name}</button></section></div>}
+
+      {activePage !== 'Home' && <nav className="bottom-navigation" aria-label="Main navigation">
+        {[
+          { name: 'Home', icon: HomeIcon },
+          { name: 'Inventory', icon: Package },
+          { name: 'Categories', icon: Tags },
+          { name: 'Sales', icon: ShoppingCart },
+          { name: 'Reports', icon: BarChart3 },
+          { name: 'Settings', icon: SettingsIcon },
+        ].map(({ name, icon: Icon }) => (
+          <button
+            key={name}
+            className={`bottom-nav-item ${activePage === name ? 'active' : ''}`}
+            aria-current={activePage === name ? 'page' : undefined}
+            onClick={() => {
+              setActivePage(name)
+              setMoreOpen(false)
+            }}
+          >
+            <Icon size={20} strokeWidth={2.1} />
+            <span>{name}</span>
+          </button>
+        ))}
+      </nav>}
     </div>
   )
 }

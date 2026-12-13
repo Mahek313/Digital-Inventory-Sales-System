@@ -13,11 +13,6 @@ function Sales() {
     quantity: 1
   })
 
-  useEffect(() => {
-    loadSales()
-    loadProducts()
-  }, [])
-
   const loadSales = async () => {
     try {
       const data = await apiRequest('/sales')
@@ -46,6 +41,14 @@ function Sales() {
       alert(error.message)
     }
   }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadSales()
+      void loadProducts()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [])
 
   const selectedProduct = availableProducts.find(
     p => String(p.id) === form.product
