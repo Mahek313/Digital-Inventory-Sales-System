@@ -1,12 +1,16 @@
 
 import { useMemo, useState, useEffect } from 'react'
 import { apiRequest } from '../api'
+import ProductImage from '../components/ProductImage'
 import { Plus, Search, Truck, Pencil, Trash2, X, Users } from 'lucide-react'
 
 const emptyForm = { name: '', phone: '', email: '', address: '' }
 
 function Suppliers() {
   const [suppliers, setSuppliers] = useState([])
+  const [detail, setDetail] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -14,17 +18,24 @@ function Suppliers() {
 
   const loadSuppliers = async () => {
     try {
-      const data = await apiRequest('/suppliers')
+      setLoading(true)
+      setLoadError('')
+      const [data, products, purchases] = await Promise.all([apiRequest('/suppliers'), apiRequest('/products'), apiRequest('/purchases')])
 
       setSuppliers(data.map(supplier => ({
         id: supplier.supplier_id,
         name: supplier.supplier_name,
         phone: supplier.phone || '',
         email: supplier.email || '',
-        address: supplier.address || ''
+        address: supplier.address || '',
+        productCount: products.filter(product => product.supplier_id === supplier.supplier_id).length,
+        products: products.filter(product => product.supplier_id === supplier.supplier_id),
+        purchases: purchases.filter(purchase => purchase.supplier_id === supplier.supplier_id)
       })))
     } catch (error) {
-      alert(error.message)
+      setLoadError(error.message || 'Could not load suppliers.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -175,6 +186,7 @@ function Suppliers() {
           </div>
         </div>
 
+        {loadError && <div className="module-error" role="alert"><span>{loadError}</span><button className="secondary-button" onClick={() => void loadSuppliers()}>Retry</button></div>}
         <div className="table-wrapper">
           <table>
             <thead>
@@ -183,6 +195,7 @@ function Suppliers() {
                 <th>SUPPLIER NAME</th>
                 <th>PHONE</th>
                 <th>EMAIL</th>
+                <th>PRODUCTS</th>
                 <th>ADDRESS</th>
                 <th>ACTIONS</th>
               </tr>
@@ -191,9 +204,10 @@ function Suppliers() {
               {filteredSuppliers.length > 0 ? filteredSuppliers.map(supplier => (
                 <tr key={supplier.id}>
                   <td>SUP{String(supplier.id).slice(-3).padStart(3, '0')}</td>
-                  <td><strong>{supplier.name}</strong></td>
+                  <td><button className="catalog-name-button" onClick={() => setDetail(supplier)}>{supplier.name}</button></td>
                   <td>{supplier.phone}</td>
                   <td>{supplier.email || '—'}</td>
+                  <td>{supplier.productCount}</td>
                   <td>{supplier.address || '—'}</td>
                   <td>
                     <div className="category-actions">
@@ -207,12 +221,25 @@ function Suppliers() {
                   </td>
                 </tr>
               )) : (
-                <tr><td colSpan="6" className="empty-state">No suppliers found.</td></tr>
+                <tr><td colSpan="7" className="empty-state">{loading ? 'Loading suppliers…' : suppliers.length ? 'No suppliers match your search.' : 'No suppliers have been added yet.'}</td></tr>
               )}
             </tbody>
           </table>
         </div>
       </section>
+
+      {detail && <div className="inventory-modal-overlay" onClick={() => setDetail(null)}>
+        <section className="inventory-modal catalog-detail" role="dialog" aria-modal="true" aria-label={detail.name} onClick={event => event.stopPropagation()}>
+          <button className="modal-close" aria-label="Close supplier details" onClick={() => setDetail(null)}><X size={20} /></button>
+          <h2>{detail.name}</h2>
+          <div className="sale-product-availability"><span>Phone</span><strong>{detail.phone || '—'}</strong><span>Email</span><strong>{detail.email || '—'}</strong><span>Address</span><strong>{detail.address || '—'}</strong></div>
+          <h3>Associated products</h3>
+          {detail.products.length ? <div className="supplier-detail-list">{detail.products.map(product => <div className="catalog-product-link" key={product.product_id}><ProductImage className="catalog-thumb" url={product.image_url} /><span><strong>{product.product_name}</strong><small>{product.stock_quantity} units in stock</small></span></div>)}</div> : <p>No associated products.</p>}
+          <h3>Purchase history</h3>
+          <p>Total INR {detail.purchases.reduce((sum, purchase) => sum + Number(purchase.total_cost || 0), 0).toLocaleString('en-IN')}</p>
+          {detail.purchases.length ? <div className="supplier-detail-list">{detail.purchases.map(purchase => <div key={purchase.purchase_id}>PUR-{purchase.purchase_id} / {purchase.timestamp ? new Date(purchase.timestamp).toLocaleDateString('en-IN') : 'Date unavailable'} / INR {Number(purchase.total_cost).toLocaleString('en-IN')}</div>)}</div> : <p>No purchases recorded.</p>}
+        </section>
+      </div>}
 
       {showForm && (
         <div className="inventory-modal-overlay" onClick={() => setShowForm(false)}>

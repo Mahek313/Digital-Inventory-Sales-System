@@ -1,11 +1,11 @@
 const express = require('express');
 const { db } = require('../db');
 const { fail } = require('../errors');
-const { bodyObject, rejectUnknown, text, number, idParam, optionalId } = require('../validation');
+const { bodyObject, rejectUnknown, text, imageUrl, number, idParam, optionalId } = require('../validation');
 
 const router = express.Router();
-const fields = ['product_name', 'purchase_price', 'selling_price', 'stock_quantity', 'category_id', 'supplier_id', 'threshold', 'reorder_quantity', 'notes'];
-const columns = `product_id, product_name, purchase_price, selling_price, stock_quantity, category_id, supplier_id, threshold, reorder_quantity, notes`;
+const fields = ['product_name', 'purchase_price', 'selling_price', 'stock_quantity', 'category_id', 'supplier_id', 'threshold', 'reorder_quantity', 'notes', 'image_url'];
+const columns = `product_id, product_name, purchase_price, selling_price, stock_quantity, category_id, supplier_id, threshold, reorder_quantity, notes, image_url`;
 
 function productValues(body, partial = false) {
   bodyObject(body);
@@ -24,6 +24,7 @@ function productValues(body, partial = false) {
     if (note !== null && typeof note !== 'string') fail(400, 'VALIDATION_ERROR', 'notes must be a string or null.');
     result.notes = note;
   }
+  if (!partial || 'image_url' in body) result.image_url = imageUrl(body.image_url);
   return result;
 }
 

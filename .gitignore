@@ -1,4 +1,7 @@
 inventory.db
+/data/demo-profiles/*.sqlite
+/data/demo-profiles/*.sqlite-*
+/data/stockwise-dev.sqlite*
 node_modules/
 .env
 testdata/

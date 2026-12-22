@@ -2,13 +2,21 @@
 import { useState, useEffect } from 'react'
 import { Plus, Search, ShoppingBag, IndianRupee, Package, X } from 'lucide-react'
 import { apiRequest } from '../api'
+import { inPeriod } from '../chartDates'
+import ProductImage from '../components/ProductImage'
+import ProductPicker from '../components/ProductPicker'
 
-function Purchases() {
+function Purchases({ initialOpenForm = false, initialRange = null }) {
   const [purchases, setPurchases] = useState([])
   const [products, setProducts] = useState([])
   const [suppliers, setSuppliers] = useState([])
   const [search, setSearch] = useState('')
-  const [showForm, setShowForm] = useState(false)
+  const [dateRange, setDateRange] = useState(initialRange)
+  const [showForm, setShowForm] = useState(initialOpenForm)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [pageError, setPageError] = useState('')
+  const [feedback, setFeedback] = useState('')
   const [form, setForm] = useState({
     supplier: '',
     product: '',
@@ -18,6 +26,8 @@ function Purchases() {
 
   const loadData = async () => {
     try {
+      setLoading(true)
+      setPageError('')
       const [purchaseData, productData, supplierData] = await Promise.all([
         apiRequest('/purchases'),
         apiRequest('/products'),
@@ -27,13 +37,16 @@ function Purchases() {
       setProducts(productData.map(p => ({
         id: p.product_id,
         name: p.product_name,
+        imageUrl: p.image_url,
         price: Number(p.purchase_price),
         stock: Number(p.stock_quantity)
       })))
 
       setSuppliers(supplierData.map(s => ({
         id: s.supplier_id,
-        name: s.supplier_name
+        name: s.supplier_name,
+        phone: s.phone || '',
+        email: s.email || ''
       })))
 
       setPurchases(purchaseData.map(p => {
@@ -51,11 +64,14 @@ function Purchases() {
           product: product?.product_name || 'N/A',
           quantity: Number(p.quantity),
           price: Number(p.purchase_price),
-          total: Number(p.total_cost)
+          total: Number(p.total_cost),
+          timestamp: p.timestamp
         }
       }))
     } catch (error) {
-      alert(error.message)
+      setPageError(error.message || 'Could not load purchase history.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -66,11 +82,11 @@ function Purchases() {
 
   const total = Number(form.quantity) * Number(form.price || 0)
 
-  const filtered = purchases.filter(p =>
+  const filtered = purchases.filter(p => inPeriod(p.timestamp, dateRange) && (
     String(p.id).toLowerCase().includes(search.toLowerCase()) ||
     p.supplier.toLowerCase().includes(search.toLowerCase()) ||
     p.product.toLowerCase().includes(search.toLowerCase())
-  )
+  ))
 
   const recordPurchase = async e => {
     e.preventDefault()
@@ -95,6 +111,8 @@ function Purchases() {
     }
 
     try {
+      setSaving(true)
+      setPageError('')
       await apiRequest('/purchases', {
         method: 'POST',
         body: {
@@ -115,17 +133,22 @@ function Purchases() {
         price: ''
       })
 
-      alert('Purchase recorded successfully!')
+      setFeedback('Purchase recorded. Inventory stock and average unit cost have been refreshed.')
+      window.setTimeout(() => setFeedback(''), 4500)
     } catch (error) {
-      alert(error.message)
+      setPageError(error.message || 'The purchase could not be recorded.')
+    } finally {
+      setSaving(false)
     }
   }
 
-  const totalCost = purchases.reduce((sum, p) => sum + p.total, 0)
-  const unitsPurchased = purchases.reduce((sum, p) => sum + p.quantity, 0)
+  const periodPurchases = purchases.filter(p => inPeriod(p.timestamp, dateRange))
+  const totalCost = periodPurchases.reduce((sum, p) => sum + p.total, 0)
+  const unitsPurchased = periodPurchases.reduce((sum, p) => sum + p.quantity, 0)
 
   return (
     <div className="purchases-page">
+      {dateRange && <div className="transaction-range-chip">Chart period · {dateRange.from} to {dateRange.to} UTC <button className="secondary-button" onClick={() => setDateRange(null)}>Clear period</button></div>}
       <div className="purchases-heading">
         <div>
           <h1>Purchase Management</h1>
@@ -140,7 +163,7 @@ function Purchases() {
         <div className="purchases-summary-card">
           <div className="purchase-icon purple"><ShoppingBag size={21} /></div>
           <span>Total Purchases</span>
-          <strong>{purchases.length}</strong>
+          <strong>{periodPurchases.length}</strong>
         </div>
 
         <div className="purchases-summary-card">
@@ -155,6 +178,9 @@ function Purchases() {
           <strong>{unitsPurchased}</strong>
         </div>
       </div>
+
+      {feedback && <p className="module-feedback" role="status">{feedback}</p>}
+      {pageError && <div className="module-error" role="alert"><span>{pageError}</span><button className="secondary-button" onClick={() => void loadData()}>Retry</button></div>}
 
       <section className="panel purchases-list-panel">
         <div className="purchases-toolbar">
@@ -180,6 +206,7 @@ function Purchases() {
                 <th>PURCHASE ID</th>
                 <th>SUPPLIER</th>
                 <th>PRODUCT</th>
+                <th>RECORDED</th>
                 <th>QUANTITY</th>
                 <th>UNIT COST</th>
                 <th>TOTAL COST</th>
@@ -192,6 +219,7 @@ function Purchases() {
                   <td><strong>{p.id}</strong></td>
                   <td>{p.supplier}</td>
                   <td>{p.product}</td>
+                  <td>{p.timestamp ? new Date(p.timestamp).toLocaleString('en-IN') : 'Date unavailable'}</td>
                   <td>{p.quantity}</td>
                   <td>₹{p.price.toLocaleString('en-IN')}</td>
                   <td>
@@ -200,13 +228,14 @@ function Purchases() {
                 </tr>
               ))}
 
-              {filtered.length === 0 && (
+              {!loading && !pageError && filtered.length === 0 && (
                 <tr>
-                  <td colSpan="6" className="empty-state">
-                    No purchases found.
+                  <td colSpan="7" className="empty-state">
+                    {purchases.length ? 'No purchases match your search.' : 'No purchases have been recorded yet.'}
                   </td>
                 </tr>
               )}
+              {loading && <tr><td colSpan="7" className="empty-state">Loading purchase history…</td></tr>}
             </tbody>
           </table>
         </div>
@@ -248,38 +277,21 @@ function Purchases() {
                 <option value="">Choose a supplier</option>
                 {suppliers.map(s => (
                   <option key={s.id} value={s.id}>
-                    {s.name}
+                    {s.name}{s.phone ? ` · ${s.phone}` : ''}
                   </option>
                 ))}
               </select>
             </label>
 
-            <label>Select Product
-              <select
-                required
-                value={form.product}
-                onChange={e => {
-                  const product = products.find(
-                    p => String(p.id) === e.target.value
-                  )
+            <ProductPicker products={products} value={form.product} onChange={id => {
+              const product = products.find(item => String(item.id) === id)
+              setForm(previous => ({ ...previous, product: id, price: product && product.price > 0 ? String(product.price) : '' }))
+            }} />
 
-                  setForm({
-                    ...form,
-                    product: e.target.value,
-                    price: product && product.price > 0
-                      ? String(product.price)
-                      : ''
-                  })
-                }}
-              >
-                <option value="">Choose a product</option>
-                {products.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {form.product && products.find(p => String(p.id) === form.product) && <div className="selected-product-preview">
+              <ProductImage className="selection-thumb" url={products.find(p => String(p.id) === form.product).imageUrl} />
+              <div><strong>{products.find(p => String(p.id) === form.product).name}</strong><div className="sale-product-availability"><span>Current stock</span><strong>{products.find(p => String(p.id) === form.product).stock} units</strong><span>Last average cost</span><strong>₹{products.find(p => String(p.id) === form.product).price.toLocaleString('en-IN')}</strong></div></div>
+            </div>}
 
             <div className="form-row">
               <label>Quantity
@@ -323,8 +335,8 @@ function Purchases() {
                 Cancel
               </button>
 
-              <button type="submit" className="primary-button">
-                Save Purchase
+              <button type="submit" className="primary-button" disabled={saving}>
+                {saving ? 'Recording…' : 'Confirm Purchase'}
               </button>
             </div>
           </form>

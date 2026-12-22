@@ -2,12 +2,20 @@
 import { useState, useEffect } from 'react'
 import { Plus, Search, ShoppingCart, X, IndianRupee, Receipt } from 'lucide-react'
 import { apiRequest } from '../api'
+import { inPeriod } from '../chartDates'
+import ProductImage from '../components/ProductImage'
+import ProductPicker from '../components/ProductPicker'
 
-function Sales() {
+function Sales({ initialOpenForm = false, initialRange = null }) {
   const [sales, setSales] = useState([])
   const [availableProducts, setAvailableProducts] = useState([])
   const [search, setSearch] = useState('')
-  const [showForm, setShowForm] = useState(false)
+  const [dateRange, setDateRange] = useState(initialRange)
+  const [showForm, setShowForm] = useState(initialOpenForm)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [pageError, setPageError] = useState('')
+  const [feedback, setFeedback] = useState('')
   const [form, setForm] = useState({
     product: '',
     quantity: 1
@@ -21,10 +29,13 @@ function Sales() {
         product: s.item_name,
         quantity: Number(s.quantity),
         price: Number(s.price_per_unit),
-        total: Number(s.total_amount)
+        total: Number(s.total_amount),
+        timestamp: s.timestamp
       })))
     } catch (error) {
-      alert(error.message)
+      setPageError(error.message || 'Could not load sales history.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -34,11 +45,12 @@ function Sales() {
       setAvailableProducts(data.map(p => ({
         id: p.product_id,
         name: p.product_name,
+        imageUrl: p.image_url,
         price: Number(p.selling_price),
         stock: Number(p.stock_quantity)
       })))
     } catch (error) {
-      alert(error.message)
+      setPageError(error.message || 'Could not load products.')
     }
   }
 
@@ -58,10 +70,11 @@ function Sales() {
     ? selectedProduct.price * Number(form.quantity)
     : 0
 
-  const filteredSales = sales.filter(s =>
+  const filteredSales = sales.filter(s => inPeriod(s.timestamp, dateRange) && (
     String(s.id).toLowerCase().includes(search.toLowerCase()) ||
     s.product.toLowerCase().includes(search.toLowerCase())
-  )
+  ))
+
 
   const recordSale = async e => {
     e.preventDefault()
@@ -81,6 +94,8 @@ function Sales() {
     }
 
     try {
+      setSaving(true)
+      setPageError('')
       await apiRequest('/sales', {
         method: 'POST',
         body: {
@@ -95,17 +110,22 @@ function Sales() {
 
       setShowForm(false)
       setForm({ product: '', quantity: 1 })
-      alert('Sale recorded successfully!')
+      setFeedback('Sale recorded. Inventory availability has been refreshed.')
+      window.setTimeout(() => setFeedback(''), 4500)
     } catch (error) {
-      alert(error.message)
+      setPageError(error.message || 'The sale could not be recorded.')
+    } finally {
+      setSaving(false)
     }
   }
 
-  const revenue = sales.reduce((sum, s) => sum + s.total, 0)
-  const unitsSold = sales.reduce((sum, s) => sum + s.quantity, 0)
+  const periodSales = sales.filter(s => inPeriod(s.timestamp, dateRange))
+  const revenue = periodSales.reduce((sum, s) => sum + s.total, 0)
+  const unitsSold = periodSales.reduce((sum, s) => sum + s.quantity, 0)
 
   return (
     <div className="sales-page">
+      {dateRange && <div className="transaction-range-chip">Chart period · {dateRange.from} to {dateRange.to} UTC <button className="secondary-button" onClick={() => setDateRange(null)}>Clear period</button></div>}
       <div className="sales-heading">
         <div>
           <h1>Sales Management</h1>
@@ -120,7 +140,7 @@ function Sales() {
         <div className="sales-summary-card">
           <div className="sales-summary-icon purple"><Receipt size={21} /></div>
           <span>Total Transactions</span>
-          <strong>{sales.length}</strong>
+          <strong>{periodSales.length}</strong>
         </div>
         <div className="sales-summary-card">
           <div className="sales-summary-icon green"><IndianRupee size={21} /></div>
@@ -133,6 +153,9 @@ function Sales() {
           <strong>{unitsSold}</strong>
         </div>
       </div>
+
+      {feedback && <p className="module-feedback" role="status">{feedback}</p>}
+      {pageError && <div className="module-error" role="alert"><span>{pageError}</span><button className="secondary-button" onClick={() => { setPageError(''); void Promise.all([loadSales(), loadProducts()]) }}>Retry</button></div>}
 
       <section className="panel sales-list-panel">
         <div className="sales-toolbar">
@@ -156,6 +179,7 @@ function Sales() {
               <tr>
                 <th>SALE ID</th>
                 <th>PRODUCT</th>
+                <th>RECORDED</th>
                 <th>QUANTITY</th>
                 <th>UNIT PRICE</th>
                 <th>TOTAL</th>
@@ -166,16 +190,18 @@ function Sales() {
                 <tr key={sale.id}>
                   <td><strong>{sale.id}</strong></td>
                   <td>{sale.product}</td>
+                  <td>{sale.timestamp ? new Date(sale.timestamp).toLocaleString('en-IN') : 'Date unavailable'}</td>
                   <td>{sale.quantity}</td>
                   <td>₹{sale.price.toLocaleString('en-IN')}</td>
                   <td><strong>₹{sale.total.toLocaleString('en-IN')}</strong></td>
                 </tr>
               ))}
-              {filteredSales.length === 0 && (
+              {!loading && !pageError && filteredSales.length === 0 && (
                 <tr>
-                  <td colSpan="5" className="empty-state">No sales found.</td>
+                  <td colSpan="6" className="empty-state">{sales.length ? 'No sales match your search.' : 'No sales have been recorded yet.'}</td>
                 </tr>
               )}
+              {loading && <tr><td colSpan="6" className="empty-state">Loading sales history…</td></tr>}
             </tbody>
           </table>
         </div>
@@ -194,20 +220,12 @@ function Sales() {
               </button>
             </div>
 
-            <label>Select Product
-              <select
-                required
-                value={form.product}
-                onChange={e => setForm({ ...form, product: e.target.value })}
-              >
-                <option value="">Choose a product</option>
-                {availableProducts.map(p => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} — ₹{p.price.toLocaleString('en-IN')} ({p.stock} available)
-                  </option>
-                ))}
-              </select>
-            </label>
+            <ProductPicker products={availableProducts} value={form.product} sales onChange={product => setForm(previous => ({ ...previous, product }))} />
+
+            {selectedProduct && <div className="selected-product-preview">
+              <ProductImage className="selection-thumb" url={selectedProduct.imageUrl} />
+              <div><strong>{selectedProduct.name}</strong><div className="sale-product-availability"><span>Available now</span><strong>{selectedProduct.stock} units</strong><span>Unit price</span><strong>₹{selectedProduct.price.toLocaleString('en-IN')}</strong></div></div>
+            </div>}
 
             <label>Quantity
               <input
@@ -230,8 +248,8 @@ function Sales() {
               <button type="button" className="cancel-button" onClick={() => setShowForm(false)}>
                 Cancel
               </button>
-              <button type="submit" className="primary-button">
-                Complete Sale
+              <button type="submit" className="primary-button" disabled={saving || !selectedProduct || !selectedProduct.stock}>
+                {saving ? 'Recording…' : 'Complete Sale'}
               </button>
             </div>
           </form>

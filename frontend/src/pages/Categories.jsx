@@ -1,10 +1,13 @@
 
 import { useState, useEffect } from 'react'
 import { apiRequest } from '../api'
+import categoryArtwork from '../categoryArtwork.json'
 import { Plus, Search, Tags, Pencil, Trash2, X, Package } from 'lucide-react'
 
-function Categories() {
+function Categories({ onViewInventory }) {
   const [categories, setCategories] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -12,14 +15,21 @@ function Categories() {
 
   const loadCategories = async () => {
     try {
-      const data = await apiRequest('/categories')
+      setLoading(true)
+      setLoadError('')
+      const [data, products] = await Promise.all([apiRequest('/categories'), apiRequest('/products')])
       setCategories(data.map(category => ({
         id: category.category_id,
         name: category.category_name,
-        description: category.description || ''
+        description: category.description || '',
+        artwork: categoryArtwork[localStorage.getItem('stockwise-business-profile') || 'grocery']?.[category.category_name] || '',
+        productCount: products.filter(product => product.category_id === category.category_id).length,
+        lowCount: products.filter(product => product.category_id === category.category_id && Number(product.stock_quantity) <= Number(product.threshold ?? 5)).length
       })))
     } catch (error) {
-      alert(error.message)
+      setLoadError(error.message || 'Could not load categories.')
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -154,6 +164,8 @@ function Categories() {
           </div>
         </div>
 
+        {loadError && <div className="module-error" role="alert"><span>{loadError}</span><button className="secondary-button" onClick={() => void loadCategories()}>Retry</button></div>}
+
         <div className="table-wrapper">
           <table>
             <thead>
@@ -161,6 +173,7 @@ function Categories() {
                 <th>ID</th>
                 <th>CATEGORY NAME</th>
                 <th>DESCRIPTION</th>
+                <th>PRODUCTS</th>
                 <th>ACTIONS</th>
               </tr>
             </thead>
@@ -168,8 +181,9 @@ function Categories() {
               {filtered.map(category => (
                 <tr key={category.id}>
                   <td>CAT{String(category.id).slice(-3).padStart(3, '0')}</td>
-                  <td><strong>{category.name}</strong></td>
+                  <td><div className="category-with-art">{category.artwork && <img src={category.artwork} alt="" width="48" height="36" loading="lazy" />}<strong>{category.name}</strong></div></td>
                   <td>{category.description || '—'}</td>
+                  <td><button className="catalog-name-button" onClick={() => onViewInventory?.(category.name)}>{category.productCount.toLocaleString('en-IN')} products</button><small className="category-stock-note">{category.lowCount} low / out</small></td>
                   <td>
                     <div className="category-actions">
                       <button className="icon-button edit" title="Edit"
@@ -186,7 +200,7 @@ function Categories() {
               ))}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan="4" className="empty-state">No categories found.</td>
+                  <td colSpan="5" className="empty-state">{loading ? 'Loading categories…' : categories.length ? 'No categories match your search.' : 'No categories have been added yet.'}</td>
                 </tr>
               )}
             </tbody>

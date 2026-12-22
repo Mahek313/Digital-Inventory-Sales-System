@@ -1,0 +1,34 @@
+{
+  "grocery": {
+    "Grains & Staples": "/assets/products/grocery/category-1.svg",
+    "Dairy & Bakery": "/assets/products/grocery/category-2.svg",
+    "Snacks & Packaged Foods": "/assets/products/grocery/category-3.svg",
+    "Beverages": "/assets/products/grocery/category-4.svg",
+    "Personal Care": "/assets/products/grocery/category-5.svg",
+    "Home Care": "/assets/products/grocery/category-6.svg"
+  },
+  "stationery": {
+    "Notebooks & Registers": "/assets/products/stationery/category-1.svg",
+    "Pens & Writing": "/assets/products/stationery/category-2.svg",
+    "Art & Drawing": "/assets/products/stationery/category-3.svg",
+    "Paper & Filing": "/assets/products/stationery/category-4.svg",
+    "School Essentials": "/assets/products/stationery/category-5.svg",
+    "Office Desk Supplies": "/assets/products/stationery/category-6.svg"
+  },
+  "hardware": {
+    "Electrical & Lighting": "/assets/products/hardware/category-1.svg",
+    "Hand Tools": "/assets/products/hardware/category-2.svg",
+    "Fasteners & Fixings": "/assets/products/hardware/category-3.svg",
+    "Plumbing & Pipes": "/assets/products/hardware/category-4.svg",
+    "Paint & Finishing": "/assets/products/hardware/category-5.svg",
+    "Building & Safety": "/assets/products/hardware/category-6.svg"
+  },
+  "beauty": {
+    "Skin Care": "/assets/products/beauty/category-1.svg",
+    "Hair Care": "/assets/products/beauty/category-2.svg",
+    "Makeup": "/assets/products/beauty/category-3.svg",
+    "Fragrance": "/assets/products/beauty/category-4.svg",
+    "Body Care": "/assets/products/beauty/category-5.svg",
+    "Beauty Tools & Accessories": "/assets/products/beauty/category-6.svg"
+  }
+}

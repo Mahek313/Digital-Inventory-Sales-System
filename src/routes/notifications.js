@@ -1,11 +1,8 @@
 const express = require('express');
-const { db } = require('../db');
+const { db, withDatabase } = require('../db');
 
 const router = express.Router();
-const clients = new Set();
-let pollTimer;
-let heartbeatTimer;
-let lastSnapshot;
+const channels = new Map();
 
 function getSnapshot() {
   const dashboard = db.prepare(`SELECT
@@ -22,20 +19,6 @@ function getSnapshot() {
   return { ...dashboard, items };
 }
 
-function publish(snapshot) {
-  const payload = `event: notifications\ndata: ${JSON.stringify(snapshot)}\n\n`;
-  for (const response of clients) response.write(payload);
-}
-
-function stopTimersIfIdle() {
-  if (clients.size) return;
-  clearInterval(pollTimer);
-  clearInterval(heartbeatTimer);
-  pollTimer = undefined;
-  heartbeatTimer = undefined;
-  lastSnapshot = undefined;
-}
-
 router.get('/', (_req, res) => {
   res.json({ success: true, data: getSnapshot() });
 });
@@ -50,35 +33,48 @@ router.get('/stream', (req, res) => {
   res.flushHeaders();
   res.write('retry: 2000\n\n');
 
-  clients.add(res);
-  const initial = getSnapshot();
-  if (lastSnapshot === undefined) lastSnapshot = JSON.stringify(initial);
+  const database = req.businessDatabase;
+  const channelKey = database || 'existing';
+  let channel = channels.get(channelKey);
+  if (!channel) {
+    channel = { clients: new Set(), lastSnapshot: undefined, pollTimer: undefined, heartbeatTimer: undefined };
+    channels.set(channelKey, channel);
+  }
+  channel.clients.add(res);
+  const readSnapshot = () => database ? withDatabase(database, getSnapshot) : getSnapshot();
+  const initial = readSnapshot();
+  if (channel.lastSnapshot === undefined) channel.lastSnapshot = JSON.stringify(initial);
   res.write(`event: notifications\ndata: ${JSON.stringify(initial)}\n\n`);
 
-  if (!pollTimer) {
-    pollTimer = setInterval(() => {
+  if (!channel.pollTimer) {
+    channel.pollTimer = setInterval(() => {
       try {
-        const snapshot = getSnapshot();
+        const snapshot = readSnapshot();
         const signature = JSON.stringify(snapshot);
-        if (signature !== lastSnapshot) {
-          lastSnapshot = signature;
-          publish(snapshot);
+        if (signature !== channel.lastSnapshot) {
+          channel.lastSnapshot = signature;
+          const payload = `event: notifications\ndata: ${JSON.stringify(snapshot)}\n\n`;
+          for (const client of channel.clients) client.write(payload);
         }
       } catch (error) {
         console.error('Notification stream polling failed:', error);
       }
     }, 1200);
-    pollTimer.unref?.();
+    channel.pollTimer.unref?.();
 
-    heartbeatTimer = setInterval(() => {
-      for (const client of clients) client.write(': keep-alive\n\n');
+    channel.heartbeatTimer = setInterval(() => {
+      for (const client of channel.clients) client.write(': keep-alive\n\n');
     }, 20000);
-    heartbeatTimer.unref?.();
+    channel.heartbeatTimer.unref?.();
   }
 
   req.on('close', () => {
-    clients.delete(res);
-    stopTimersIfIdle();
+    channel.clients.delete(res);
+    if (!channel.clients.size) {
+      clearInterval(channel.pollTimer);
+      clearInterval(channel.heartbeatTimer);
+      channels.delete(channelKey);
+    }
   });
 });
 

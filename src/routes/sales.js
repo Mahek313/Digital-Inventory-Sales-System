@@ -4,14 +4,17 @@ const { fail } = require('../errors');
 const { bodyObject, rejectUnknown, number, text, dateFilter } = require('../validation');
 
 const router = express.Router();
-const columns = 'sale_id, product_id, item_name, quantity, price_per_unit, total_amount';
+const columns = 'sale_id, product_id, item_name, quantity, price_per_unit, total_amount, timestamp';
 
 router.get('/', (req, res) => {
-  if ('from' in req.query || 'to' in req.query) {
-    dateFilter(req.query);
-    fail(400, 'SALES_DATE_UNAVAILABLE', 'Sales have no timestamp column; date filtering is unavailable.');
-  }
-  res.json({ success: true, data: db.prepare(`SELECT ${columns} FROM sales ORDER BY sale_id DESC`).all(), date_filter_supported: false });
+  const { from, to } = dateFilter(req.query);
+  const clauses = [];
+  const params = [];
+  if (from) { clauses.push('date(timestamp) >= ?'); params.push(from); }
+  if (to) { clauses.push('date(timestamp) <= ?'); params.push(to); }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const data = db.prepare(`SELECT ${columns} FROM sales ${where} ORDER BY timestamp DESC, sale_id DESC`).all(...params);
+  res.json({ success: true, data, filters: { from: from || null, to: to || null }, date_filter_supported: true });
 });
 
 router.post('/', (req, res) => {
@@ -22,13 +25,14 @@ router.post('/', (req, res) => {
   const quantity = number(body.quantity, 'quantity', { required: true, min: 1, integer: true });
   const price_per_unit = number(body.price_per_unit, 'price_per_unit', { required: true, min: 0 });
   const total_amount = Math.round((quantity * price_per_unit + Number.EPSILON) * 100) / 100;
+  const timestamp = new Date().toISOString();
 
   const row = inTransaction(() => {
     if (!db.prepare('SELECT 1 FROM products WHERE product_id = ?').get(product_id)) fail(404, 'RESOURCE_NOT_FOUND', 'Product not found.');
     const update = db.prepare('UPDATE products SET stock_quantity = stock_quantity - ? WHERE product_id = ? AND stock_quantity >= ?').run(quantity, product_id, quantity);
     if (Number(update.changes) !== 1) fail(400, 'INSUFFICIENT_STOCK', 'Insufficient stock available.');
-    const result = db.prepare('INSERT INTO sales (product_id, item_name, quantity, price_per_unit, total_amount) VALUES (?, ?, ?, ?, ?)')
-      .run(product_id, item_name, quantity, price_per_unit, total_amount);
+    const result = db.prepare('INSERT INTO sales (product_id, item_name, quantity, price_per_unit, total_amount, timestamp) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(product_id, item_name, quantity, price_per_unit, total_amount, timestamp);
     return db.prepare(`SELECT ${columns} FROM sales WHERE sale_id = ?`).get(Number(result.lastInsertRowid));
   });
   res.status(201).json({ success: true, data: row });

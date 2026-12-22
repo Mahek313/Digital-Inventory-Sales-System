@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420" role="img" aria-labelledby="title desc">
+  <title id="title">StockWise product image placeholder</title>
+  <desc id="desc">A parcel on a warm neutral background.</desc>
+  <defs>
+    <linearGradient id="bg" x2="0" y2="1"><stop stop-color="#fff7e8"/><stop offset="1" stop-color="#f0e4cf"/></linearGradient>
+    <linearGradient id="box" x2="1" y2="1"><stop stop-color="#efb266"/><stop offset="1" stop-color="#c98242"/></linearGradient>
+  </defs>
+  <rect width="640" height="420" rx="28" fill="url(#bg)"/>
+  <circle cx="320" cy="195" r="126" fill="#fffaf0" opacity=".75"/>
+  <path d="m221 165 99-53 99 53v111l-99 54-99-54z" fill="url(#box)" stroke="#996541" stroke-width="8" stroke-linejoin="round"/>
+  <path d="m221 165 99 54 99-54M320 219v111m-45-183 97 52v45" fill="none" stroke="#fff0d4" stroke-width="8" stroke-linejoin="round"/>
+  <path d="m286 132 99 53" stroke="#d69550" stroke-width="8"/>
+  <text x="320" y="375" text-anchor="middle" fill="#6f766b" font-family="Arial,sans-serif" font-size="18" font-weight="700" letter-spacing="3">PRODUCT IMAGE</text>
+</svg>

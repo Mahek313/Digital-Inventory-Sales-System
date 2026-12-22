@@ -25,6 +25,21 @@ function text(value, field, { required = false, max = 500 } = {}) {
   return value.trim();
 }
 
+function imageUrl(value, field = 'image_url') {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || value.trim().length > 2048) {
+    fail(400, 'VALIDATION_ERROR', `${field} must be an HTTP or HTTPS URL of at most 2048 characters, or empty.`);
+  }
+  const normalized = value.trim();
+  if (!normalized) return null;
+  let parsed;
+  try { parsed = new URL(normalized); } catch { /* Returned as a field validation error below. */ }
+  if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname) {
+    fail(400, 'VALIDATION_ERROR', `${field} must be a valid HTTP or HTTPS URL.`);
+  }
+  return normalized;
+}
+
 function number(value, field, { required = false, min = 0, integer = false } = {}) {
   if (value === undefined || value === null) {
     if (required) fail(400, 'VALIDATION_ERROR', `${field} is required.`);
@@ -66,4 +81,4 @@ function dateFilter(query) {
   return { from, to };
 }
 
-module.exports = { bodyObject, rejectUnknown, text, number, idParam, optionalId, requiredExisting, dateFilter };
+module.exports = { bodyObject, rejectUnknown, text, imageUrl, number, idParam, optionalId, requiredExisting, dateFilter };

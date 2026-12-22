@@ -22,15 +22,8 @@ router.get('/', (req, res) => {
   const where = [];
   const params = [];
 
-  if (from) {
-    where.push("timestamp >= ?");
-    params.push(`${from} 00:00:00`);
-  }
-
-  if (to) {
-    where.push("timestamp < datetime(?, '+1 day')");
-    params.push(`${to} 00:00:00`);
-  }
+  if (from) { where.push('date(timestamp) >= ?'); params.push(from); }
+  if (to) { where.push('date(timestamp) <= ?'); params.push(to); }
 
   const suffix = where.length
     ? ` WHERE ${where.join(' AND ')}`
@@ -95,6 +88,7 @@ router.post('/', (req, res) => {
   const total_cost = Math.round(
     (quantity * purchase_price + Number.EPSILON) * 100
   ) / 100;
+  const timestamp = new Date().toISOString();
 
   const row = inTransaction(() => {
     const product = db.prepare(
@@ -114,15 +108,16 @@ router.post('/', (req, res) => {
 
     const result = db.prepare(`
       INSERT INTO purchases
-      (product_id, supplier_id, quantity, purchase_price, total_cost, notes)
-      VALUES (?, ?, ?, ?, ?, ?)
+      (product_id, supplier_id, quantity, purchase_price, total_cost, notes, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
       product_id,
       supplier_id,
       quantity,
       purchase_price,
       total_cost,
-      notes
+      notes,
+      timestamp
     );
 
     const newStock = product.stock_quantity + quantity;
